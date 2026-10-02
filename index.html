@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sloptable</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231c1c1e'/%3E%3Cpath d='M8 9h16M8 16h16M8 23h16M14 9v14' stroke='%23e2b34a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<!-- Jost is a free stand-in for Tw Cen MT, which is used instead wherever it is installed.
+     If the web fonts cannot load, the stacks in :root fall back to local faces. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400&family=Jost:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<script>
+  // Set the theme before first paint, so a dark-mode reload does not flash light
+  document.documentElement.dataset.theme = localStorage.getItem('theme') ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+<style>
+  /* Palette and type, shared with an earlier dashboard. Charcoal and ochre, with colour kept for
+     meaning (select values, active filters) rather than decoration. Everything below reads
+     these variables, so the dark theme only has to redefine them. */
+  :root {
+    color-scheme: light;
+    --paper: #f2f1ed;
+    --surface: #fcfbf8;
+    --sunk: #ebe9e3;
+    --ink: #1c1c1e;
+    --ink-2: #45454a;
+    --muted: #75747a;
+    --faint: #a8a7ab;
+    --rule: #e3e1db;
+    --rule-2: #cfccc4;
+    --accent: #9a6b00;
+    --warn: #b0452c;
+    --head-bg: #1c1c1e;
+    --head-ink: #f2f1ed;
+    --head-muted: #9b9aa0;
+    --shadow: rgba(28,28,30,.26);
+    --btn-bg: #1c1c1e;
+    --btn-fg: #fcfbf8;
+    --fab-fg: #e2b34a;
+    --hover-mix: 13%;  /* how strongly a hovered row is tinted with the accent */
+    --tag-bg: 13%;     /* how much of its hue a tag mixes into its background */
+    --tag-fg: #000;    /* ...and what its text is mixed toward for contrast */
+    --sans: 'Tw Cen MT', 'Jost', 'Century Gothic', 'Futura', system-ui, sans-serif;
+    --mono: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  :root[data-theme=dark] {
+    color-scheme: dark;
+    --paper: #131316;
+    --surface: #1b1b1f;
+    --sunk: #25252a;
+    --ink: #ecebe6;
+    --ink-2: #c4c3bd;
+    --muted: #8e8d92;
+    --faint: #626166;
+    --rule: #2a2a2f;
+    --rule-2: #3b3b41;
+    --accent: #e2b34a;
+    --warn: #e0785e;
+    --head-bg: #0b0b0d;
+    --head-ink: #ecebe6;
+    --head-muted: #85848a;
+    --shadow: rgba(0,0,0,.6);
+    --btn-bg: #e2b34a;
+    --btn-fg: #131316;
+    --fab-fg: #131316;
+    --hover-mix: 9%;
+    --tag-bg: 20%;
+    --tag-fg: #fff;
+  }
+  :root {
+    --accent-wash: color-mix(in oklab, var(--accent) 13%, var(--surface));
+    --hover: color-mix(in oklab, var(--accent) var(--hover-mix), var(--surface));
+    --open: color-mix(in oklab, var(--accent) calc(var(--hover-mix) * 1.5), var(--surface));
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* Tw Cen has a small x-height and Jost a larger one: normalizing it makes the two fonts
+     render at the same apparent size, so the page looks the same with either */
+  body { font-family: var(--sans); font-size: 14px; line-height: 1.35; background: var(--paper); color: var(--ink);
+    font-size-adjust: 0.47; -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 2px; }
+  ::selection { background: color-mix(in oklab, var(--accent) 30%, var(--surface)); }
+  input[type=checkbox] { accent-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  /* Header: one compact bar */
+  header { background: var(--head-bg); color: var(--head-ink); padding: 10px 28px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  header h1 { font-size: 21px; font-weight: 600; letter-spacing: .01em; line-height: 1; }
+  header .tagline { font-size: 13px; color: var(--head-muted); padding-top: 3px; }
+  header .meta { margin-left: auto; font-size: 12.5px; color: var(--head-muted); text-align: right; line-height: 1.35; }
+  header .meta b { color: var(--head-ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+  header .icon { color: var(--head-muted); display: flex; background: none; border: none; cursor: pointer; padding: 0; }
+  header .icon:hover { color: var(--head-ink); }
+  header .icon svg { width: 19px; height: 19px; fill: currentColor; }
+  /* The theme button shows the theme it switches to */
+  :root[data-theme=dark] .i-moon, :root:not([data-theme=dark]) .i-sun { display: none; }
+
+  .filters { display: flex; gap: 10px; padding: 11px 28px 12px; background: var(--surface); border-bottom: 1px solid var(--rule);
+    flex-wrap: wrap; align-items: flex-end; }
+  .filters label, .filters .fgroup { font-size: 12.5px; font-weight: 500; color: var(--muted); display: flex; flex-direction: column; gap: 3px;
+    text-transform: lowercase; }
+  .filters input { height: 30px; padding: 0 9px; border: 1px solid var(--rule-2); border-radius: 3px; font-size: 14px;
+    font-family: inherit; color: var(--ink); background: var(--surface); text-transform: none; }
+  .filters input:hover, .filters .dd-btn:hover { border-color: var(--faint); }
+  .filters input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+  .filters input::placeholder { color: var(--faint); }
+  /* Multi-select filters: a dropdown button that opens a checkbox menu. */
+  .dd { position: relative; min-width: 104px; max-width: 170px; }
+  .filters .dd-btn { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 9px; font-size: 14px; text-align: left;
+    text-transform: none; color: var(--ink); }
+  .dd-btn .dd-lab { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dd-btn .dd-car { color: var(--faint); font-size: 9px; }
+  .dd.open .dd-btn { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+  /* A filter that is narrowing the rows, so it is easy to see at a glance which ones are on */
+  .dd.narrowed .dd-btn, .filters input.narrowed { border-color: var(--accent); background: var(--accent-wash); color: var(--accent); }
+  .dd-menu { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 100%; max-width: 360px; background: var(--surface);
+    border: 1px solid var(--rule-2); border-radius: 4px; box-shadow: 0 10px 28px -8px var(--shadow); }
+  .dd-acts { display: flex; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--rule); }
+  .filters .dd-acts button { height: auto; padding: 1px 8px; font-size: 12px; color: var(--muted); }
+  .dd-list { max-height: 340px; overflow-y: auto; padding: 4px 0; }
+  .dd-list label { display: flex; flex-direction: row; align-items: center; gap: 7px; padding: 3px 10px; font-size: 14px; font-weight: 400;
+    color: var(--ink); text-transform: none; white-space: nowrap; cursor: pointer; }
+  .dd-list label:hover { background: var(--sunk); }
+  .dd-list input { margin: 0; height: auto; }
+  .dd-list .none { color: var(--muted); font-style: italic; }
+  /* The column picker sits with the buttons, so its menu opens leftward from the edge */
+  .dd.right .dd-menu { left: auto; right: 0; }
+  /* Search takes up the slack */
+  .filters .search { flex: 1 1 150px; max-width: 280px; }
+  .filters input[type=text] { width: 100%; }
+  .filters .spacer { flex: 1 0 0; }
+  .filters button { height: 30px; padding: 0 12px; border: 1px solid var(--rule-2); border-radius: 3px; background: var(--surface);
+    cursor: pointer; font-size: 14px; font-family: inherit; color: var(--ink-2); }
+  .filters button:hover { border-color: var(--accent); color: var(--accent); }
+  .filters .btns { display: flex; gap: 6px; align-items: flex-end; }
+
+  .statusbar { padding: 9px 28px 7px; font-size: 13px; color: var(--muted); display: flex; gap: 14px; align-items: center; }
+  .statusbar b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .statusbar .warn { color: var(--warn); }
+  .statusbar .src { margin-left: auto; }
+
+  .container { padding: 0 28px 40px; }
+  /* Below this width the page scrolls sideways rather than squashing dates into each other */
+  table { width: 100%; min-width: 1200px; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--surface);
+    border: 1px solid var(--rule); border-radius: 4px; }
+  /* Sticky, so the column names stay in view down a long table */
+  th { position: sticky; top: 0; z-index: 5; background: var(--surface); padding: 8px 12px 7px; text-align: left;
+    font-weight: 600; font-size: 14px; color: var(--ink-2);
+    border-bottom: 1px solid var(--ink); cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  th:first-child { border-top-left-radius: 4px; }
+  th:last-child { border-top-right-radius: 4px; }
+  th:hover, th.sorted { color: var(--ink); }
+  th .arrow { margin-left: 3px; color: var(--rule-2); font-size: 11px; font-weight: 400; }
+  th.sorted .arrow { color: var(--accent); }
+  td { padding: 7px 12px; border-top: 1px solid var(--rule); vertical-align: top; overflow-wrap: break-word; }
+  tbody tr:first-child td { border-top: none; }
+  tr.row:hover td { background: var(--hover); }
+  tr.row.open td { background: var(--open); }
+  tr.row { cursor: pointer; }
+  .nm { font-weight: 600; }
+  .untitled { color: var(--faint); font-weight: 400; font-style: italic; }
+  .txt { color: var(--ink-2); font-size: 13.5px; line-height: 1.3; }
+  .who { color: var(--ink-2); font-size: 13.5px; }
+  .date { font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .chk { color: var(--accent); font-weight: 600; }
+  .links a { display: block; font-family: var(--mono); font-size: 11px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .links .plain { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+
+  /* Select tags: each value is one hue, mixed into the background and the text at matched
+     strengths, so none shouts louder than the rest and both themes follow automatically */
+  .tags { display: flex; flex-wrap: wrap; gap: 3px; }
+  .tag { display: inline-block; padding: 0 7px 1px; border-radius: 3px; font-size: 12px; font-weight: 500; line-height: 1.45;
+    background: color-mix(in oklab, var(--k, #7d7a74) var(--tag-bg), var(--surface));
+    color: color-mix(in oklab, var(--k, #7d7a74) 62%, var(--tag-fg));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--k, #7d7a74) calc(var(--tag-bg) * 2), var(--surface)); }
+
+  tr.detail td { background: var(--open); border-top: none; padding: 2px 12px 16px 12px; }
+  .detail-inner { display: grid; grid-template-columns: 170px 1fr; gap: 5px 16px; font-size: 14px; max-width: 1100px;
+    padding: 12px 0 0 14px; border-left: 2px solid var(--accent); }
+  .detail-inner dt { color: var(--muted); font-size: 13px; text-transform: lowercase; }
+  .detail-inner dd { color: var(--ink); word-break: break-word; }
+  .detail-inner .full { white-space: pre-wrap; line-height: 1.45; }
+  .detail-inner .links a { white-space: normal; overflow-wrap: anywhere; }
+
+  .empty { padding: 48px; text-align: center; color: var(--muted); font-size: 17px;
+    background: var(--surface); border: 1px solid var(--rule); border-top: none; }
+  /* Chat: a launcher button docked bottom-right, and the panel it opens */
+  #chat-fab { position: fixed; bottom: 24px; right: 24px; width: 52px; height: 52px; border-radius: 50%;
+    border: none; background: var(--btn-bg); color: var(--fab-fg); cursor: pointer; z-index: 60;
+    box-shadow: 0 6px 18px -4px var(--shadow); display: flex; align-items: center; justify-content: center;
+    transition: transform .15s; }
+  #chat-fab:hover { transform: translateY(-1px); }
+  #chat-fab svg { width: 24px; height: 24px; fill: currentColor; }
+
+  #chat-panel { position: fixed; bottom: 88px; right: 24px; z-index: 59;
+    width: 720px; height: 560px; min-width: 320px; min-height: 300px;
+    background: var(--surface); border: 1px solid var(--rule-2); border-radius: 6px;
+    box-shadow: 0 24px 60px -16px var(--shadow);
+    display: flex; flex-direction: column; overflow: hidden; }
+  /* The panel is anchored bottom-right, so it is resized by dragging its top-left corner. */
+  #chat-grip { position: absolute; top: 0; left: 0; width: 20px; height: 20px; cursor: nwse-resize; z-index: 2; }
+  #chat-grip::before { content: ''; position: absolute; top: 6px; left: 6px; width: 8px; height: 8px;
+    border-top: 2px solid var(--rule-2); border-left: 2px solid var(--rule-2); border-radius: 1px; }
+  #chat-grip:hover::before { border-color: var(--accent); }
+  body.resizing { user-select: none; cursor: nwse-resize; }
+
+  .chat-head { padding: 14px 16px 11px 26px; border-bottom: 1px solid var(--rule); display: flex; align-items: flex-start; gap: 10px; }
+  .chat-head h2 { font-size: 18px; font-weight: 600; }
+  .chat-head p { color: var(--muted); font-size: 13px; line-height: 1.45; margin-top: 3px; }
+  /* Haiku/Opus toggle: two buttons joined into one control, the chosen one filled */
+  .chat-model { margin-left: auto; display: flex; flex-shrink: 0; border: 1px solid var(--rule-2); border-radius: 4px; overflow: hidden; }
+  .chat-model button { padding: 3px 10px; border: none; background: var(--surface); color: var(--muted);
+    font: inherit; font-size: 12.5px; cursor: pointer; }
+  .chat-model button + button { border-left: 1px solid var(--rule-2); }
+  .chat-model button:hover { color: var(--accent); }
+  .chat-model button.on { background: var(--btn-bg); color: var(--btn-fg); }
+  .chat-close { background: none; border: none; font-size: 22px; line-height: 1;
+    color: var(--faint); cursor: pointer; padding: 0 2px; }
+  .chat-close:hover { color: var(--ink); }
+
+  .chat-body { flex: 1; min-height: 0; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .chat-log { flex: 1; min-height: 0; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper);
+    padding: 14px; color: var(--muted); font-size: 14px; overflow-y: auto; }
+  .chat-log.has-msgs { color: var(--ink); display: flex; flex-direction: column; gap: 12px; }
+  .msg { font-size: 14px; line-height: 1.5; max-width: 88%; padding: 8px 13px; border-radius: 6px; overflow-wrap: break-word; }
+  .msg.user, .msg.err { white-space: pre-wrap; }
+  .msg.user { align-self: flex-end; background: var(--btn-bg); color: var(--btn-fg); border-bottom-right-radius: 2px; }
+  .msg.bot { align-self: flex-start; background: var(--surface); border: 1px solid var(--rule); border-bottom-left-radius: 2px; }
+  .msg.err { align-self: stretch; max-width: 100%; color: var(--warn);
+    background: color-mix(in oklab, var(--warn) 10%, var(--surface)); border: 1px solid color-mix(in oklab, var(--warn) 30%, var(--surface)); }
+  .msg code { background: var(--sunk); border-radius: 3px; padding: 1px 4px; font-size: 12px; font-family: var(--mono); }
+  /* Markdown inside a bot bubble. Margins collapse at the bubble edges so a single
+     paragraph looks the same as it did before the messages became rich text. */
+  .msg > :first-child { margin-top: 0; }
+  .msg > :last-child { margin-bottom: 0; }
+  .msg p { margin: 8px 0; }
+  .msg h1, .msg h2, .msg h3, .msg h4 { margin: 14px 0 5px; line-height: 1.3; font-weight: 600; }
+  .msg h1 { font-size: 17px; }
+  .msg h2 { font-size: 16px; }
+  .msg h3, .msg h4 { font-size: 14px; }
+  .msg ul, .msg ol { margin: 6px 0; padding-left: 20px; }
+  .msg li { margin: 3px 0; }
+  .msg li > p { margin: 0; }
+  .msg li::marker { color: var(--faint); }
+  .msg hr { border: none; border-top: 1px solid var(--rule); margin: 10px 0; }
+  .msg blockquote { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--rule-2); color: var(--muted); }
+  .msg pre { margin: 8px 0; padding: 8px 10px; background: var(--sunk); border-radius: 4px; overflow-x: auto; }
+  .msg pre code { background: none; padding: 0; }
+  .msg a { color: var(--accent); }
+  .msg table { width: auto; margin: 8px 0; border: none; border-radius: 0; font-size: 13px; border-collapse: collapse; }
+  .msg th, .msg td { position: static; padding: 4px 8px; border: 1px solid var(--rule); text-align: left; cursor: auto; white-space: normal; }
+  .msg th { background: var(--sunk); font-size: 13px; color: var(--ink-2); }
+  .msg.user code { background: color-mix(in oklab, var(--btn-fg) 20%, transparent); }
+  .msg .cursor { color: var(--faint); }
+  .chat-eg { font-size: 13px; color: var(--muted); }
+  .chat-eg li { margin: 4px 0 0 18px; }
+  .chat-eg li::marker { color: var(--faint); }
+  .chat-eg button { background: none; border: none; padding: 0; font: inherit; color: var(--accent);
+    cursor: pointer; text-align: left; }
+  .chat-eg button:hover { text-decoration: underline; text-underline-offset: 2px; }
+  .chat-input { display: flex; gap: 8px; }
+  .chat-input input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--rule-2); border-radius: 4px; font-size: 15px;
+    font-family: inherit; background: var(--surface); color: var(--ink); }
+  .chat-input input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+  .chat-input button { padding: 9px 18px; border: none; border-radius: 4px; background: var(--btn-bg); color: var(--btn-fg); font-size: 15px;
+    font-family: inherit; font-weight: 500; cursor: pointer; }
+  .chat-input button:hover { opacity: .88; }
+  .chat-input input:disabled, .chat-input button:disabled { background: var(--sunk); color: var(--faint); cursor: not-allowed; opacity: 1; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="title">Sloptable</h1>
+  <div class="tagline" id="tagline"></div>
+  <div class="meta" id="meta"></div>
+  <button class="icon" onclick="toggleTheme()" title="Switch light/dark theme" aria-label="Switch light/dark theme">
+    <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1z"/></svg>
+    <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+  <a class="icon" id="base-link" target="_blank" rel="noopener" title="Open the base in Airtable" aria-label="Open in Airtable">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3h7v7h-2V6.4l-9.3 9.3-1.4-1.4L17.6 5H14V3zM5 5h6v2H5v12h12v-6h2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>
+  </a>
+</header>
+
+<div class="filters" id="filters">
+  <label class="search">Search
+    <input type="text" id="f-q" oninput="render()" placeholder="any field, including notes&hellip;">
+  </label>
+  <!-- One dropdown per FILTERS entry is inserted here -->
+  <span class="spacer" id="filters-end"></span>
+  <div class="btns">
+    <div class="fgroup"><span>Columns</span><div id="cols-slot"></div></div>
+    <button onclick="resetFilters()">Reset</button>
+    <button onclick="downloadCsv()">Export CSV</button>
+  </div>
+</div>
+
+<div class="statusbar">
+  <span id="status"></span>
+  <span class="src" id="src"></span>
+</div>
+<div class="container">
+  <table id="tbl"><thead></thead><tbody></tbody></table>
+  <div class="empty hidden" id="empty">No records match these filters.</div>
+</div>
+
+<button id="chat-fab" onclick="toggleChat()" title="Ask about the projects" aria-label="Ask about the projects">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4l4 4 4-4h4a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM7 9.5a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8zm5 0a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8zm5 0a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8z"/></svg>
+</button>
+
+<div id="chat-panel" class="hidden" role="dialog" aria-label="Ask about the projects">
+  <div id="chat-grip" title="Drag to resize"></div>
+  <div class="chat-head">
+    <div>
+      <h2>Ask about the projects</h2>
+      <p>Claude sees all <span id="chat-n"></span> project records at once, notes included, so it can count
+         and compare them, not just look one up. Answers come from the base only.</p>
+    </div>
+    <div class="chat-model" role="group" aria-label="Model">
+      <button type="button" data-model="haiku" onclick="setModel('haiku')" title="Claude Haiku: fast and cheap, fine for most lookups">Haiku</button>
+      <button type="button" data-model="opus" onclick="setModel('opus')" title="Claude Opus: slower, better at questions that reason across the whole base">Opus</button>
+    </div>
+    <button class="chat-close" onclick="toggleChat(false)" title="Close" aria-label="Close">&times;</button>
+  </div>
+  <div class="chat-body">
+    <div class="chat-log" id="chat-log">Ask a question to get started.</div>
+    <div class="chat-eg" id="chat-eg">
+      Try:
+      <ul>
+        <li><button type="button" onclick="askExample(this)">Which items are overdue?</button></li>
+        <li><button type="button" onclick="askExample(this)">Who has the most items?</button></li>
+        <li><button type="button" onclick="askExample(this)">Which items are in progress?</button></li>
+      </ul>
+    </div>
+    <div class="chat-input">
+      <input type="text" id="chat-q" placeholder="e.g. which items are new?"
+             onkeydown="if (event.key === 'Enter') sendChat()">
+      <button id="chat-send" onclick="sendChat()">Send</button>
+    </div>
+  </div>
+
+<script>
+// The record's title, shown bold in the first column and searched first
+const PRIMARY = 'Name';
+
+// Fields that get a filter dropdown, in order
+const FILTERS = ['Category'];
+
+// Columns shown until the user picks their own, with widths (table-layout is fixed)
+const DEFAULT_COLS = [
+  [PRIMARY, '50%'], ['Category', '50%'],
+];
+const DEFAULT_SORT = { col: PRIMARY, dir: 1 };
+
+// Column headers that differ from the field name: shorter, where the name would be
+// truncated, or cased differently. Shown as written; other headers are lowercased.
+const SHORT = {};
+
+// Choices in a meaningful order (a lifecycle, a traffic light) rather than alphabetical.
+// Used for dropdown order and for sorting; every other select sorts alphabetically.
+const ORDER = {};
+
+// Hues for values whose colour carries meaning; other select values cycle through HUES
+const COLOR = {};
+const HUES = ['#3d7ab0', '#5a9152', '#c08a24', '#8a62b0', '#c0504f', '#2f9589', '#c9703a', '#7d7a74'];
+
+// A select with more choices than this (people, places) reads better as plain
+// text than as a wall of tags in cycling colours, except for the fields in ALWAYS_TAG
+const MAX_TAG_CHOICES = 15;
+const ALWAYS_TAG = new Set();
+
+const NONE = '(none)';  // the dropdown bucket for records with no value in a field
+
+let data = {};
+let fields = {};        // name -> field
+let records = [];       // data.records, flattened, with a search haystack
+let sort = { ...DEFAULT_SORT };
+let expanded = new Set();
+
+fetch('sloptable.json')
+  .then(r => { if (!r.ok) throw new Error(r.status + ' ' + r.statusText); return r.json(); })
+  .then(d => { data = d; init(); })
+  .catch(e => {
+    document.getElementById('status').innerHTML =
+      `<span class="warn">Could not load sloptable.json (${esc(e.message)}). ` +
+      `Serve this directory over HTTP (./serve) and run ./update if the file is missing.</span>`;
+  });
+
+function init() {
+  fields = Object.fromEntries(data.fields.map(f => [f.name, f]));
+  records = data.records.map(r => ({
+    id: r.id,
+    ...r.fields,
+    _hay: Object.values(r.fields).map(v => Array.isArray(v) ? v.map(x => x.filename || x).join(' ') : String(v))
+      .join(' ').toLowerCase(),
+  }));
+
+  const title = data.title || 'Sloptable';
+  document.title = title;
+  document.getElementById('title').textContent = title;
+  document.getElementById('tagline').textContent = 'Read-only view of the Airtable base';
+  document.getElementById('chat-n').textContent = records.length;
+  document.getElementById('base-link').href = data.url || 'https://airtable.com';
+  document.getElementById('meta').innerHTML =
+    `<b>${records.length}</b> records &middot; <b>${data.fields.length}</b> fields<br>generated ${esc(data.generated || '?')}`;
+  document.getElementById('src').textContent = `from ${data.source}` +
+    (data.empty_fields && data.empty_fields.length ? ` · ${data.empty_fields.length} always-empty fields hidden` : '');
+
+  const end = document.getElementById('filters-end');
+  for (const name of FILTERS.filter(n => fields[n])) {
+    end.insertAdjacentHTML('beforebegin', ddHtml('f-' + slug(name), name));
+    const n = countValues(name);
+    const vals = choices(name).filter(c => n[c]);
+    if (n[NONE]) vals.push(NONE);
+    fillSelect('f-' + slug(name), vals, v => `${v === NONE ? '(none)' : v} (${n[v]})`);
+  }
+
+  document.getElementById('cols-slot').outerHTML = ddHtml('f-cols', null, true);
+  const saved = JSON.parse(localStorage.getItem('cols') || 'null');
+  const shown = new Set(saved || DEFAULT_COLS.map(c => c[0]));
+  const el = document.getElementById('f-cols');
+  el.innerHTML = data.fields.map(f =>
+    `<option value="${esc(f.name)}"${shown.has(f.name) ? ' selected' : ''}>${esc(f.name)}</option>`).join('');
+  renderDd('f-cols');
+  render();
+}
+
+function toggleTheme() {
+  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem('theme', t);
+}
+
+function slug(s) { return s.toLowerCase().replace(/[^a-z0-9]+/g, '-'); }
+
+// A field's values as a list, whatever its type, so filters treat single and multiple selects alike
+function valuesOf(r, name) {
+  const v = r[name];
+  return v == null || v === '' ? [] : Array.isArray(v) ? v : [v];
+}
+
+// Unfiltered record counts per value of a field, shown beside each dropdown option
+function countValues(name) {
+  const n = {};
+  for (const r of records) {
+    const vs = valuesOf(r, name);
+    for (const v of vs.length ? vs : [NONE]) n[v] = (n[v] || 0) + 1;
+  }
+  return n;
+}
+
+function choices(name) {
+  const f = fields[name];
+  const cs = f.choices || [...new Set(records.flatMap(r => valuesOf(r, name)))];
+  if (!ORDER[name]) return cs.slice().sort((a, b) => a.localeCompare(b));
+  const rank = c => { const i = ORDER[name].indexOf(c); return i < 0 ? 99 : i; };
+  return cs.slice().sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+/* ---- dropdowns ---- */
+
+// Each dropdown is a button plus a checkbox menu, mirroring a hidden <select multiple>
+// that holds the actual state. Filters are labelled above; the column picker is not.
+function ddHtml(id, label, right) {
+  const dd = `<div class="dd${right ? ' right' : ''}" id="dd-${id}">
+      <button type="button" class="dd-btn" onclick="ddToggle('${id}')"><span class="dd-lab" id="lab-${id}">All</span><span class="dd-car">&#9662;</span></button>
+      <div class="dd-menu hidden">
+        <div class="dd-acts"><button type="button" onclick="pickAll('${id}')">All</button><button type="button" onclick="pickNone('${id}')">None</button>` +
+        (id === 'f-cols' ? `<button type="button" onclick="pickDefaultCols()">Default</button>` : '') + `</div>
+        <div class="dd-list" id="list-${id}"></div>
+      </div>
+    </div><select id="${id}" multiple class="hidden"></select>`;
+  return label ? `<div class="fgroup"><span>${esc(label)}</span>${dd}</div>` : dd;
+}
+
+function fillSelect(id, vals, labelOf) {
+  document.getElementById(id).innerHTML = vals.map(v =>
+    `<option value="${esc(v)}" selected>${esc(labelOf(v))}</option>`).join('');
+  renderDd(id);
+}
+
+function renderDd(id) {
+  const el = document.getElementById(id);
+  document.getElementById('list-' + id).innerHTML = [...el.options].map((o, i) =>
+    `<label${o.value === NONE ? ' class="none"' : ''}><input type="checkbox" ${o.selected ? 'checked' : ''} ` +
+    `onchange="ddPick('${id}', ${i}, this.checked)">${esc(o.textContent)}</label>`).join('');
+  ddLabel(id);
+}
+
+function ddLabel(id) {
+  const el = document.getElementById(id);
+  const on = [...el.selectedOptions];
+  document.getElementById('lab-' + id).textContent =
+    on.length === el.options.length ? 'All' :
+    on.length === 0 ? 'None' :
+    on.length === 1 ? on[0].textContent : `${on.length} selected`;
+  // The column picker never "narrows" the rows, so it is never highlighted
+  if (id !== 'f-cols')
+    document.getElementById('dd-' + id).classList.toggle('narrowed', on.length < el.options.length);
+}
+
+function ddPick(id, i, on) {
+  document.getElementById(id).options[i].selected = on;
+  ddLabel(id);
+  changed(id);
+}
+
+function ddToggle(id) {
+  const dd = document.getElementById('dd-' + id);
+  const open = dd.classList.contains('open');
+  closeDds();
+  if (!open) {
+    dd.classList.add('open');
+    dd.querySelector('.dd-menu').classList.remove('hidden');
+  }
+}
+
+function closeDds() {
+  for (const dd of document.querySelectorAll('.dd.open')) {
+    dd.classList.remove('open');
+    dd.querySelector('.dd-menu').classList.add('hidden');
+  }
+}
+
+document.addEventListener('click', e => { if (!e.target.closest('.dd')) closeDds(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDds(); });
+
+function sel(id) { return new Set([...document.getElementById(id).selectedOptions].map(o => o.value)); }
+
+function setAll(id, on) {
+  for (const o of document.getElementById(id).options) o.selected = on;
+}
+
+function pickAll(id) { setAll(id, true); renderDd(id); changed(id); }
+function pickNone(id) { setAll(id, false); renderDd(id); changed(id); }
+
+function pickDefaultCols() {
+  const def = new Set(DEFAULT_COLS.map(c => c[0]));
+  for (const o of document.getElementById('f-cols').options) o.selected = def.has(o.value);
+  renderDd('f-cols');
+  changed('f-cols');
+}
+
+function changed(id) {
+  if (id === 'f-cols') localStorage.setItem('cols', JSON.stringify([...sel('f-cols')]));
+  render();
+}
+
+function resetFilters() {
+  document.getElementById('f-q').value = '';
+  for (const name of FILTERS.filter(n => fields[n])) { setAll('f-' + slug(name), true); renderDd('f-' + slug(name)); }
+  sort = { ...DEFAULT_SORT };
+  expanded.clear();
+  render();
+}
+
+/* ---- table ---- */
+
+function filtered() {
+  const q = document.getElementById('f-q').value.trim().toLowerCase();
+  const picks = FILTERS.filter(n => fields[n]).map(n => [n, sel('f-' + slug(n))]);
+  return records.filter(r => {
+    // A multi-value record matches if any of its values is picked
+    for (const [name, on] of picks) {
+      const vs = valuesOf(r, name);
+      if (!(vs.length ? vs.some(v => on.has(v)) : on.has(NONE))) return false;
+    }
+    return !q || q.split(/\s+/).every(w => r._hay.includes(w));
+  });
+}
+
+// Sort key for one cell: a choice's rank for ordered selects, otherwise its text.
+// Dates are ISO strings, so they sort correctly as text.
+function sortKey(r, name) {
+  const vs = valuesOf(r, name);
+  if (!vs.length) return null;
+  if (ORDER[name]) { const i = ORDER[name].indexOf(vs[0]); return i < 0 ? 99 : i; }
+  return vs.map(v => v.filename || v).join(', ').toLowerCase();
+}
+
+function sorted(rows) {
+  const c = sort.col;
+  const keys = new Map(rows.map(r => [r, sortKey(r, c)]));
+  const title = r => String(r[PRIMARY] || '');
+  return rows.slice().sort((a, b) => {
+    const x = keys.get(a), y = keys.get(b);
+    // Missing values sort last, whichever the direction
+    if (x == null || y == null) return (x == null) - (y == null) || title(a).localeCompare(title(b));
+    const d = typeof x === 'number' ? x - y : x.localeCompare(y);
+    return sort.dir * d || title(a).localeCompare(title(b));
+  });
+}
+
+function toggleSort(col) {
+  if (sort.col === col) sort.dir *= -1;
+  else { sort.col = col; sort.dir = /^date/.test(fields[col].type) ? -1 : 1; }  // newest first
+  render();
+}
+
+function arrow(col) {
+  if (sort.col !== col) return '<span class="arrow">&#8645;</span>';
+  return `<span class="arrow">${sort.dir === -1 ? '&darr;' : '&uarr;'}</span>`;
+}
+
+// Visible columns, defaults first in their own order and then the rest in schema order, with a width: the default width for default columns,
+// otherwise one by type. Widths over 100% in total are scaled down by the browser.
+function columns() {
+  const on = sel('f-cols');
+  const def = Object.fromEntries(DEFAULT_COLS);
+  const byType = { date: '6%', dateTime: '6%', checkbox: '4%', singleSelect: '9%', multilineText: '18%' };
+  const names = [...new Set([...DEFAULT_COLS.map(c => c[0]), ...data.fields.map(f => f.name)])].filter(n => on.has(n) && fields[n]);
+  return names.map(n => [n, def[n] || byType[fields[n].type] || '10%']);
+}
+
+function render() {
+  if (!records.length) return;
+  document.getElementById('f-q').classList.toggle('narrowed', !!document.getElementById('f-q').value.trim());
+  const cols = columns();
+  const rows = sorted(filtered());
+
+  document.querySelector('#tbl thead').innerHTML = '<tr>' +
+    cols.map(([c, w]) => `<th style="width:${w}" class="${sort.col === c ? 'sorted' : ''}" title="${esc(c)}" ` +
+      `onclick="toggleSort('${esc(c).replace(/&#39;/g, "\\'")}')">${esc(SHORT[c] || c.toLowerCase())} ${arrow(c)}</th>`).join('') +
+    '</tr>';
+
+  document.querySelector('#tbl tbody').innerHTML = rows.map(r => {
+    const open = expanded.has(r.id);
+    return `<tr class="row${open ? ' open' : ''}" onclick="toggleRow('${r.id}')">` +
+      cols.map(([c]) => cell(r, c)).join('') + '</tr>' + (open ? detailRow(r, cols.length) : '');
+  }).join('');
+
+  document.getElementById('status').innerHTML =
+    `Showing <b>${rows.length}</b> of ${records.length} records` +
+    (cols.length ? '' : ' <span class="warn">(no columns picked)</span>');
+  document.getElementById('empty').classList.toggle('hidden', rows.length > 0);
+}
+
+function cell(r, name) {
+  const f = fields[name], v = r[name];
+  if (name === PRIMARY)
+    return `<td class="nm">${v ? esc(v) : '<span class="untitled">(untitled)</span>'}</td>`;
+  if (v == null || v === '') return '<td></td>';
+  switch (f.type) {
+    case 'singleSelect': case 'multipleSelects':
+      return asText(f)
+        ? `<td class="who">${esc(valuesOf(r, name).join(', '))}</td>`
+        : `<td><div class="tags">${valuesOf(r, name).map(x => tag(name, x)).join('')}</div></td>`;
+    case 'date': case 'dateTime': return `<td class="date">${esc(v.slice(0, 10))}</td>`;
+    case 'checkbox': return '<td class="chk">&#10003;</td>';
+    case 'url': return `<td class="links">${links(v)}</td>`;
+    case 'multipleAttachments':
+      return `<td class="links">${v.map(a => `<a href="${esc(a.url)}" target="_blank" onclick="event.stopPropagation()">${esc(a.filename)}</a>`).join('')}</td>`;
+    default: return `<td class="txt">${esc(trunc(v, 200))}</td>`;
+  }
+}
+
+function asText(f) {
+  return (f.choices || []).length > MAX_TAG_CHOICES && !ALWAYS_TAG.has(f.name);
+}
+
+function tag(name, v) {
+  const f = fields[name];
+  const i = (f.choices || []).indexOf(v);
+  const hue = COLOR[v] || HUES[(i < 0 ? 0 : i) % HUES.length];
+  return `<span class="tag" style="--k:${hue}">${esc(v)}</span>`;
+}
+
+// A link field's text, with each link shortened to its host and last path segment so it
+// fits a narrow column (GitHub links to owner/repo). Non-link text (a filename, a note)
+// is kept as it is.
+function links(v, full) {
+  const parts = [];
+  for (const piece of String(v).split(/[;\s]+/).filter(Boolean)) {
+    const u = piece.match(/^(https?:\/\/|github\.com\/)\S+/) ? piece.replace(/[.,)]+$/, '') : null;
+    if (!u) { parts.push(`<span class="plain">${esc(piece)}</span> `); continue; }
+    const href = u.startsWith('http') ? u : 'https://' + u;
+    let label = u;
+    if (!full) {
+      const m = href.match(/^https?:\/\/([^/?#]+)(.*?)\/?(?:[?#].*)?$/);
+      const last = m && m[2] ? decodeURIComponent(m[2].split('/').pop()) : '';
+      const host = m ? m[1].replace(/^www\./, '') : '';
+      label = !m ? u : host === 'github.com' && m[2] ? m[2].replace(/^\/|\/$/g, '')
+        : host + (last ? ' /' + last : '');
+    }
+    parts.push(`<a href="${esc(href)}" target="_blank" onclick="event.stopPropagation()" title="${esc(href)}">${esc(label)}</a>`);
+  }
+  return parts.join('');
+}
+
+// Bare links inside free text (notes, checklists), made clickable after escaping
+function linkify(html) {
+  return html.replace(/\b(https?:\/\/[^\s<]+[^\s<.,;:)])/g, '<a href="$1" target="_blank">$1</a>');
+}
+
+// Every field the record has a value in, in schema order, at full length
+function detailRow(r, ncols) {
+  const d = [];
+  for (const f of data.fields) {
+    const v = r[f.name];
+    if (f.name === PRIMARY || v == null || v === '') continue;
+    let html;
+    switch (f.type) {
+      case 'singleSelect': case 'multipleSelects': html = asText(f)
+        ? esc(valuesOf(r, f.name).join(', ')) : `<div class="tags">${valuesOf(r, f.name).map(x => tag(f.name, x)).join('')}</div>`; break;
+      case 'date': html = esc(v); break;
+      case 'dateTime': html = esc(v.replace('T', ' ')); break;
+      case 'checkbox': html = '<span class="chk">&#10003;</span>'; break;
+      case 'url': html = `<div class="links">${links(v, true)}</div>`; break;
+      case 'multipleAttachments':
+        html = `<div class="links">${v.map(a => `<a href="${esc(a.url)}" target="_blank">${esc(a.filename)}</a>`).join('')}</div>`; break;
+      default: html = `<div class="full">${linkify(esc(v))}</div>`;
+    }
+    d.push(`<dt>${esc(f.name)}</dt><dd>${html}</dd>`);
+  }
+  return `<tr class="detail"><td colspan="${ncols}"><dl class="detail-inner">${d.join('')}</dl></td></tr>`;
+}
+
+function toggleRow(id) {
+  expanded.has(id) ? expanded.delete(id) : expanded.add(id);
+  render();
+}
+
+function trunc(s, n) {
+  s = String(s || '');
+  return s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// The visible columns of the matching rows, in the current sort order
+function downloadCsv() {
+  const cols = columns().map(c => c[0]);
+  const cell = v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+  const val = (r, c) => valuesOf(r, c).map(x => x.filename ? `${x.filename} (${x.url})` : x === true ? 'checked' : x).join(', ');
+  const rows = sorted(filtered());
+  const csv = [cols.map(cell).join(',')].concat(rows.map(r => cols.map(c => cell(val(r, c))).join(','))).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = 'sloptable.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ---- chat popout ---- */
+
+const panel = document.getElementById('chat-panel');
+const MIN_W = 320, MIN_H = 300;
+
+function toggleChat(force) {
+  const open = force === undefined ? panel.classList.contains('hidden') : force;
+  panel.classList.toggle('hidden', !open);
+  if (open) { clampPanel(); panel.querySelector('.chat-input input').focus(); }
+}
+
+/* ---- chat conversation ---- */
+
+// Sent to ./serve, which adds the API key and the records and forwards to Claude.
+// Kept here so follow-up questions ("what about the other one?") have context.
+let chatHistory = [];
+let busy = false;
+
+const chatLog = document.getElementById('chat-log');
+
+function askExample(btn) {
+  document.getElementById('chat-q').value = btn.textContent;
+  sendChat();
+}
+
+function bubble(cls, text) {
+  chatLog.classList.add('has-msgs');
+  const el = document.createElement('div');
+  el.className = 'msg ' + cls;
+  el.innerHTML = fmtMsg(text);
+  chatLog.appendChild(el);
+  chatLog.scrollTop = chatLog.scrollHeight;
+  return el;
+}
+
+// The model answers in Markdown, so render it: headings, lists, tables, code, links.
+// Escaping first means the model cannot inject markup into the page, and every span
+// we emit below is our own. Odd-numbered pieces of the split are fenced code blocks;
+// a fence left open mid-stream simply renders as code until its closing fence lands.
+function fmtMsg(s) {
+  return esc(s).split(/^ {0,3}```.*$/m)
+    .map((part, i) => i % 2 ? `<pre><code>${part.replace(/^\n/, '')}</code></pre>`
+                            : mdBlocks(part))
+    .join('');
+}
+
+function mdBlocks(text) {
+  let html = '', para = [], list = null, table = null, quote = null;
+
+  const flushPara = () => { if (para.length) { html += `<p>${md(para.join(' '))}</p>`; para = []; } };
+  const flushList = () => {
+    if (!list) return;
+    html += `<${list.tag}>${list.items.map(x => `<li>${md(x)}</li>`).join('')}</${list.tag}>`;
+    list = null;
+  };
+  const flushQuote = () => {
+    if (!quote) return;
+    html += `<blockquote>${mdBlocks(quote.join('\n'))}</blockquote>`;
+    quote = null;
+  };
+  const flushTable = () => {
+    if (!table) return;
+    const head = table.head
+      ? `<thead><tr>${table.head.map(c => `<th>${md(c)}</th>`).join('')}</tr></thead>` : '';
+    const body = table.rows.map(r => `<tr>${r.map(c => `<td>${md(c)}</td>`).join('')}</tr>`).join('');
+    html += `<table>${head}<tbody>${body}</tbody></table>`;
+    table = null;
+  };
+  const flush = () => { flushPara(); flushList(); flushTable(); flushQuote(); };
+
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    let m;
+    if (!t) { flush(); continue; }
+
+    if (m = t.match(/^(#{1,6})\s+(.*)$/)) {          // heading; h1 is too big in a bubble
+      flush();
+      const n = Math.min(m[1].length + 1, 4);
+      html += `<h${n}>${md(m[2].replace(/\s*#+$/, ''))}</h${n}>`;
+    } else if (/^([-*_])\s*(\1\s*){2,}$/.test(t)) { // --- rule (before the bullet rule)
+      flush();
+      html += '<hr>';
+    } else if (m = t.match(/^&gt;\s?(.*)$/)) {
+      flushPara(); flushList(); flushTable();
+      (quote = quote || []).push(m[1]);
+    } else if (t.startsWith('|')) {
+      flushPara(); flushList(); flushQuote();
+      const cells = t.replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      table = table || { head: null, rows: [] };
+      if (/^[\s|:-]+$/.test(t) && !table.head && table.rows.length === 1) table.head = table.rows.pop();
+      else table.rows.push(cells);
+    } else if (m = t.match(/^[-*+]\s+(.*)$/)) {
+      flushPara(); flushTable(); flushQuote();
+      if (!list || list.tag !== 'ul') { flushList(); list = { tag: 'ul', items: [] }; }
+      list.items.push(m[1]);
+    } else if (m = t.match(/^\d+[.)]\s+(.*)$/)) {
+      flushPara(); flushTable(); flushQuote();
+      if (!list || list.tag !== 'ol') { flushList(); list = { tag: 'ol', items: [] }; }
+      list.items.push(m[1]);
+    } else if (list) {                               // wrapped continuation of a list item
+      list.items[list.items.length - 1] += ' ' + t;
+    } else {
+      flushTable(); flushQuote();
+      para.push(t);
+    }
+  }
+  flush();
+  return html;
+}
+
+// Inline spans. Code first, so backticked text is not re-read as emphasis.
+function md(s) {
+  const code = [];
+  return s
+    .replace(/`([^`]+)`/g, (_, c) => `\u0000${code.push(c) - 1}\u0000`)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+             '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=$|[\s).,;:!?])/g, '$1<em>$2</em>')
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${code[i]}</code>`);
+}
+
+async function sendChat() {
+  const input = document.getElementById('chat-q');
+  const q = input.value.trim();
+  if (!q || busy) return;
+
+  input.value = '';
+  document.getElementById('chat-eg').classList.add('hidden');
+  if (!chatHistory.length) chatLog.textContent = '';
+  bubble('user', q);
+  chatHistory.push({ role: 'user', content: q });
+
+  busy = true;
+  const send = document.getElementById('chat-send');
+  input.disabled = send.disabled = true;
+  const out = bubble('bot', '');
+  out.innerHTML = '<span class="cursor">thinking…</span>';
+
+  let answer = '', stopReason = '';
+  try {
+    let r;
+    try {
+      r = await fetch('api/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: chatModel, messages: chatHistory }),
+      });
+    } catch (e) {
+      // fetch only rejects on a transport failure, which here means ./serve
+      // went away -- worth saying, since "Failed to fetch" explains nothing.
+      throw new Error('Could not reach ./serve at ' + location.host +
+                      '. Is it still running?');
+    }
+    if (!r.ok) {
+      // serve.py reports its own failures (no key, no data, API errors) as JSON.
+      let msg = r.status + ' ' + r.statusText;
+      try { msg = (await r.json()).error || msg; } catch (e) { /* not JSON */ }
+      throw new Error(msg);
+    }
+
+    // Server-sent events: blank-line-delimited records, each with a data: line.
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const records = buf.split('\n\n');
+      buf = records.pop();                 // last one may be incomplete
+      for (const rec of records) {
+        for (const line of rec.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          let ev;
+          try { ev = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+          if (ev.type === 'message_delta' && ev.delta) stopReason = ev.delta.stop_reason || stopReason;
+          if (ev.type === 'content_block_delta' && ev.delta && ev.delta.text) {
+            answer += ev.delta.text;
+            out.innerHTML = fmtMsg(answer) + '<span class="cursor">▋</span>';
+            chatLog.scrollTop = chatLog.scrollHeight;
+          } else if (ev.type === 'error') {
+            throw new Error((ev.error && ev.error.message) || 'stream error');
+          }
+        }
+      }
+    }
+    if (!answer) throw new Error('The model returned an empty response' +
+                                 (stopReason ? ` (stop reason: ${stopReason}).` : '.'));
+    out.innerHTML = fmtMsg(answer);
+    chatHistory.push({ role: 'assistant', content: answer });
+  } catch (e) {
+    // Drop the failed turn so the next question is not sent with a dangling
+    // user message the model never answered.
+    chatHistory.pop();
+    out.remove();
+    bubble('err', e.message);
+  } finally {
+    busy = false;
+    input.disabled = send.disabled = false;
+    input.focus();
+  }
+}
+
+// Which model answers: 'haiku' (the default) or 'opus', remembered across visits.
+// serve.py maps these names to model IDs.
+let chatModel = localStorage.getItem('chatModel') === 'opus' ? 'opus' : 'haiku';
+function setModel(m) {
+  chatModel = m;
+  localStorage.setItem('chatModel', m);
+  for (const b of document.querySelectorAll('.chat-model button')) b.classList.toggle('on', b.dataset.model === m);
+}
+setModel(chatModel);
+
+// Remember whatever size the user dragged the panel to.
+(function restoreSize() {
+  try {
+    const s = JSON.parse(localStorage.getItem('chatSize') || 'null');
+    if (s && s.w && s.h) { panel.style.width = s.w + 'px'; panel.style.height = s.h + 'px'; }
+  } catch (e) { /* ignore unreadable storage */ }
+})();
+
+// Keep the panel inside the window: it is anchored 24px from the right and 90px
+// from the bottom, so those offsets bound how large it can usefully be.
+function clampPanel() {
+  const maxW = window.innerWidth - 48, maxH = window.innerHeight - 114;
+  const w = Math.min(panel.offsetWidth, Math.max(MIN_W, maxW));
+  const h = Math.min(panel.offsetHeight, Math.max(MIN_H, maxH));
+  panel.style.width = w + 'px';
+  panel.style.height = h + 'px';
+}
+
+// Resize by dragging the top-left grip: the panel grows up and to the left.
+document.getElementById('chat-grip').addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const x0 = e.clientX, y0 = e.clientY;
+  const w0 = panel.offsetWidth, h0 = panel.offsetHeight;
+  const maxW = window.innerWidth - 48, maxH = window.innerHeight - 114;
+  document.body.classList.add('resizing');
+
+  const move = ev => {
+    panel.style.width = Math.min(maxW, Math.max(MIN_W, w0 + (x0 - ev.clientX))) + 'px';
+    panel.style.height = Math.min(maxH, Math.max(MIN_H, h0 + (y0 - ev.clientY))) + 'px';
+  };
+  const up = () => {
+    document.body.classList.remove('resizing');
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    localStorage.setItem('chatSize', JSON.stringify({ w: panel.offsetWidth, h: panel.offsetHeight }));
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+});
+
+window.addEventListener('resize', () => { if (!panel.classList.contains('hidden')) clampPanel(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !panel.classList.contains('hidden')) toggleChat(false);
+});
+</script>
+</body>
+</html>

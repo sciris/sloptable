@@ -1,0 +1,5 @@
+__pycache__/
+# Exported project data: names, emails, and notes, so never commit it
+*.csv
+sloptable.json
+.playwright-mcp/
