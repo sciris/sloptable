@@ -1,5 +1,0 @@
-#!/bin/bash
-#
-# Rebuild sloptable.json from an Airtable CSV export. See ./update --help.
-
-cd "$(dirname "$0")" && exec python3 sloptable.py "$@"

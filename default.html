@@ -1,0 +1,1230 @@
+<!DOCTYPE html>
+<!--
+  The spreadsheet. Loaded in a frame by the shell (index.html), which holds the chats.
+  The interface chat edits each data file's own copy of this page, in customizations/; default.html
+  is the original.
+
+  How it works:
+    rows      the whole file, as an array of arrays of strings. rows[0] is the header row. Each
+              row also has an id, which stays the same when other rows are added or removed.
+    cols      the columns shown, as indexes into a row. keys[c] is the unique name of column c,
+              and types[c] its type, guessed from its values; both are set by analyze().
+    view      the ids of the rows shown, in order. refreshView() works it out from the search,
+              filters, and sort. It is not redone after each edit, so a row being edited does
+              not jump or vanish. Sorting and filtering never change the file.
+    sel       the selection: anchor (i, j) and opposite corner (i2, j2), as positions in view and cols.
+    colIds    an id for each column, kept in step with rows. Together with the row ids, this tells
+              the server which rows and columns of an Excel file moved, so its formatting moves too.
+    change()  the ONLY way to modify rows: it records undo and redraws. The file is
+              only written by save(), on Ctrl+S or the Save button.
+    render()  redraws the table. paintSel() only updates the selection highlight.
+
+  Must stay: the error-reporting script in <head>, <style id="theme"> and the names of its
+  variables (the chats use them, and they handle dark mode), window.sheet at the end (the shell uses it), and the load/save functions.
+
+  Keep view settings (filters, widths and so on) in saveView() or localStorage, because the page
+  reloads after every interface change.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sheet</title>
+<script>
+  // Report errors to the shell, which offers to have them fixed
+  addEventListener('error', e => parent.postMessage({ sheetError: `${e.message} (line ${e.lineno})` }, location.origin));
+  addEventListener('unhandledrejection', e => parent.postMessage({ sheetError: String(e.reason) }, location.origin));
+  document.documentElement.dataset.theme = localStorage.getItem('theme') ||
+    (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+<style id="theme">
+  /* Colors and fonts. The shell reads the :root variables and font imports from here, for the chats. */
+  @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400&family=Jost:ital,wght@0,400;0,500;0,600;1,400&display=swap');
+
+  :root {
+    color-scheme: light;
+    --paper: #f2f1ed;
+    --surface: #fcfbf8;
+    --sunk: #ebe9e3;
+    --ink: #1c1c1e;
+    --ink-2: #45454a;
+    --muted: #75747a;
+    --faint: #a8a7ab;
+    --rule: #e3e1db;
+    --rule-2: #cfccc4;
+    --accent: #9a6b00;
+    --warn: #b0452c;
+    --head-bg: #1c1c1e;
+    --head-ink: #f2f1ed;
+    --head-muted: #9b9aa0;
+    --shadow: rgba(28,28,30,.26);
+    --btn-bg: #1c1c1e;
+    --btn-fg: #fcfbf8;
+    --hover-mix: 13%;  /* how strongly a hovered row is tinted with the accent */
+    --tag-bg: 13%;     /* how much of its hue a tag mixes into its background */
+    --tag-fg: #000;    /* ...and what its text is mixed toward for contrast */
+    --sans: 'Tw Cen MT', 'Jost', 'Century Gothic', 'Futura', system-ui, sans-serif;
+    --mono: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  :root[data-theme=dark] {
+    color-scheme: dark;
+    --paper: #131316;
+    --surface: #1b1b1f;
+    --sunk: #25252a;
+    --ink: #ecebe6;
+    --ink-2: #c4c3bd;
+    --muted: #8e8d92;
+    --faint: #626166;
+    --rule: #2a2a2f;
+    --rule-2: #3b3b41;
+    --accent: #e2b34a;
+    --warn: #e0785e;
+    --head-bg: #0b0b0d;
+    --head-ink: #ecebe6;
+    --head-muted: #85848a;
+    --shadow: rgba(0,0,0,.6);
+    --btn-bg: #e2b34a;
+    --btn-fg: #131316;
+    --hover-mix: 9%;
+    --tag-bg: 20%;
+    --tag-fg: #fff;
+  }
+  :root {
+    --accent-wash: color-mix(in oklab, var(--accent) 13%, var(--surface));
+    --hover: color-mix(in oklab, var(--accent) var(--hover-mix), var(--surface));
+    --open: color-mix(in oklab, var(--accent) calc(var(--hover-mix) * 1.5), var(--surface));
+  }
+</style>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* Tw Cen has a small x-height and Jost a larger one; normalizing makes them match */
+  body { font-family: var(--sans); font-size: 14px; line-height: 1.35; font-size-adjust: 0.47;
+    background: var(--paper); color: var(--ink); -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-underline-offset: 2px; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, input, textarea, select { font: inherit; font-size-adjust: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  input[type=checkbox] { accent-color: var(--accent); }
+  .hidden { display: none !important; }
+
+  body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+
+  /* Toolbar */
+  #bar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 14px; font-size: 13px; color: var(--muted); }
+  #bar b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  #bar input, .btns button { height: 28px; padding: 0 9px; border: 1px solid var(--rule-2); border-radius: 3px; background: var(--surface);
+    font-size: 14px; color: var(--ink); }
+  #bar input:hover, .btns button:hover { border-color: var(--faint); }
+  #bar input { flex: 0 1 240px; min-width: 120px; }
+  #bar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
+  #bar .narrowed { border-color: var(--accent); background: var(--accent-wash); color: var(--accent); }
+  .act, #saved button { border: none; background: none; color: var(--accent); }
+  .act:hover, #saved button:hover { text-decoration: underline; }
+  /* One chip per column being filtered; clicking it clears that filter */
+  #chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  #chips button { padding: 0 8px; border: 1px solid var(--accent); border-radius: 3px; background: var(--accent-wash); color: var(--accent); font-size: 12.5px; }
+  #chips button:hover { text-decoration: line-through; }
+  #saved { margin-left: auto; }
+  #saved.warn { color: var(--warn); }
+  .btns { display: flex; gap: 6px; }
+
+  /* Table */
+  #grid { flex: 1; min-height: 0; overflow: auto; position: relative; margin: 0 14px 12px; outline: none;
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 4px; }
+  table { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+  th { position: sticky; top: 0; z-index: 3; padding: 7px 10px 6px; text-align: left; font-weight: 600; color: var(--ink-2); background: var(--surface);
+    border-bottom: 1px solid var(--ink); cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  th:hover, th.sorted { color: var(--ink); }
+  th[data-c] { padding-right: 24px; }
+  /* The filter button: faint until the header is hovered or the filter is on */
+  .filter { position: absolute; right: 7px; top: 8px; width: 16px; height: 16px; padding: 2px; border: none; border-radius: 3px; background: none; color: var(--rule-2); }
+  .filter svg { display: block; width: 12px; height: 12px; fill: currentColor; }
+  th:hover .filter { color: var(--muted); }
+  th .filter:hover { background: var(--sunk); color: var(--ink); }
+  th.filtered .filter { background: var(--accent-wash); color: var(--accent); }
+  th .arrow { margin-left: 3px; color: var(--accent); font-size: 11px; font-weight: 400; }
+  .grip { position: absolute; top: 0; right: 0; width: 6px; height: 100%; cursor: col-resize; }
+  .grip:hover { background: var(--accent); }
+  td { padding: 6px 10px; border-top: 1px solid var(--rule); vertical-align: top; overflow-wrap: break-word; overflow: hidden; cursor: cell; }
+  tbody tr:first-child td { border-top: none; }
+  tr.row:hover td { background: var(--hover); }
+  tr.row.open td { background: var(--open); }
+  tr.row td.in { background: color-mix(in oklab, var(--accent) 20%, var(--surface)); }
+  tr.row td.at { box-shadow: inset 0 0 0 2px var(--accent); }
+  #grid.selecting { user-select: none; }
+  /* Row number; click it to see every field */
+  .num { padding: 8px 0 0 8px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; user-select: none; }
+  th.num { cursor: default; }
+  .num::before { content: '\25B8'; display: inline-block; width: 11px; }
+  th.num::before { content: none; }
+  .open .num::before { content: '\25BE'; color: var(--accent); }
+  td.num:hover { color: var(--accent); }
+
+  .nm { font-weight: 600; }
+  .untitled { color: var(--faint); font-weight: 400; font-style: italic; }
+  .txt, .who { color: var(--ink-2); font-size: 13.5px; line-height: 1.3; }
+  .date { font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .chk { color: var(--accent); font-weight: 600; }
+  .links a { display: block; width: fit-content; max-width: 100%; font-family: var(--mono); font-size: 11px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .links .plain { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+
+  /* Select tags: each value is one hue, mixed into the background and the text at matched
+     strengths, so none shouts louder than the rest and both themes follow automatically */
+  .tags { display: flex; flex-wrap: wrap; gap: 3px; }
+  .tag { display: inline-block; padding: 0 7px 1px; border-radius: 3px; font-size: 12px; font-weight: 500; line-height: 1.45;
+    background: color-mix(in oklab, var(--k, #7d7a74) var(--tag-bg), var(--surface));
+    color: color-mix(in oklab, var(--k, #7d7a74) 62%, var(--tag-fg));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--k, #7d7a74) calc(var(--tag-bg) * 2), var(--surface)); }
+
+  /* An expanded row: every field, at full length */
+  tr.detail td { background: var(--open); border-top: none; padding: 2px 12px 14px 19px; cursor: default; }
+  .detail-inner { display: grid; grid-template-columns: 160px 1fr; gap: 1px 12px; max-width: 1000px; padding: 8px 0 0 12px; border-left: 2px solid var(--accent); }
+  .detail-inner dt { padding: 2px 0; color: var(--muted); font-size: 13px; text-transform: lowercase; }
+  .detail-inner dd { min-height: 23px; padding: 2px 6px; border-radius: 3px; overflow-wrap: anywhere; cursor: text; }
+  .detail-inner dd:hover { box-shadow: inset 0 0 0 1px var(--rule-2); }
+  .detail-inner .full { white-space: pre-wrap; line-height: 1.45; }
+  .detail-inner .links a { white-space: normal; overflow-wrap: anywhere; }
+  .more { margin: 8px 0 0 12px; border: none; background: none; color: var(--accent); font-size: 13px; }
+  .more:hover { text-decoration: underline; }
+  #empty { padding: 40px; text-align: center; color: var(--muted); font-size: 16px; }
+
+  #editor { position: absolute; z-index: 4; padding: 4px 8px; border: 2px solid var(--accent); border-radius: 2px; line-height: 1.35;
+    background: var(--surface); box-shadow: 0 6px 18px -4px var(--shadow); outline: none; resize: none; overflow: auto; }
+
+  /* The one pop-up: filter menus, the column picker, the value picker, and right-click menus */
+  #pop { position: fixed; z-index: 30; min-width: 170px; max-width: 340px; padding: 4px 0; background: var(--surface); border: 1px solid var(--rule-2);
+    border-radius: 4px; box-shadow: 0 10px 28px -8px var(--shadow); }
+  #pop .acts { display: flex; gap: 10px; padding: 2px 10px 5px; border-bottom: 1px solid var(--rule); }
+  #pop .acts button { border: none; background: none; font-size: 12.5px; color: var(--accent); }
+  #pop input:not([type=checkbox]) { display: block; width: calc(100% - 12px); margin: 2px 6px 5px; padding: 3px 8px; border: 1px solid var(--rule-2); border-radius: 3px; background: var(--surface); }
+  #pop input:not([type=checkbox]):focus { outline: none; border-color: var(--accent); }
+  #pop .list { max-height: min(340px, 60vh); overflow-y: auto; }
+  #pop label, #pop .item { display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 11px; border: none; background: none; text-align: left; white-space: nowrap; cursor: pointer; }
+  #pop label:hover, #pop .item:hover, #pop .first { background: var(--sunk); }
+  #pop label span { overflow: hidden; text-overflow: ellipsis; }
+  #pop small { margin-left: auto; padding-left: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #pop hr { border: none; border-top: 1px solid var(--rule); margin: 4px 0; }
+</style>
+</head>
+<body>
+
+<div id="bar">
+  <input id="q" type="text" aria-label="Search" placeholder="Search any field&hellip;" title="Enter moves to the table">
+  <span id="count"></span>
+  <span id="chips"></span>
+  <button class="act" onclick="insertRow(rows.length - 1, view.length)">+ Add row</button>
+  <span id="saved"></span>
+  <div class="btns">
+    <button id="cols-button" onclick="openColumns(this)" title="Choose which columns to show"></button>
+    <button onclick="resetView()" title="Clear the search and filters, and restore the starting sort">Reset</button>
+    <button onclick="exportCsv()" title="Download the rows and columns shown">Export CSV</button>
+  </div>
+</div>
+
+<div id="grid" tabindex="0">
+  <table><colgroup></colgroup><thead></thead><tbody></tbody></table>
+  <div id="empty" class="hidden">No rows match these filters.</div>
+  <textarea id="editor" class="hidden" aria-label="Edit cell" spellcheck="false"></textarea>
+</div>
+
+<div id="pop" class="hidden"></div>
+
+<script>
+/* ---- settings, by column name; any column the file does not have is ignored ---- */
+
+const NONE = '';              // the filter value for empty cells, shown as (none)
+
+// Filter values that start unticked (and return to unticked on Reset), e.g. { 'Client': [NONE] }
+const DEFAULT_OFF = {};
+
+// Columns shown at first, with widths in pixels, e.g. { 'Name': 200 }. If the file has none of them, the first ten filled ones are shown.
+const DEFAULT_COLS = {};
+const TYPE_WIDTHS = { date: 86, dateTime: 86, checkbox: 60, singleSelect: 115, multilineText: 230 };
+
+// The column to sort by at first, with -1 for descending; none keeps the file's order
+const DEFAULT_SORT = { key: '', dir: 1 };
+
+// Headers that differ from the column name, e.g. { 'Start Date': 'start' }; other headers are lowercased
+const SHORT = {};
+
+// Values in a meaningful order rather than alphabetical, for menus and sorting, e.g. { 'Size': ['S', 'M', 'L'] }
+const ORDER = {};
+
+// Hues for values whose color carries meaning, e.g. { 'Done': '#5a9152' }; other values cycle through HUES
+const COLOR = {};
+const HUES = ['#3d7ab0', '#5a9152', '#c08a24', '#8a62b0', '#c0504f', '#2f9589', '#c9703a', '#7d7a74'];
+
+// A column with more distinct values than this reads better as plain text than as tags, except for these
+const MAX_TAG_CHOICES = 15;
+const ALWAYS_TAG = new Set();
+
+/* ---- state ---- */
+
+const $ = id => document.getElementById(id);
+const grid = $('grid'), editor = $('editor'), pop = $('pop'), search = $('q');
+
+let rows = [], byId = new Map(), nextId = 0;
+let colIds = [];
+let file = { rowIds: [], colIds: [], locked: [], fixed: null, lost: [] };  // what the saved file holds, and its limits (Excel only)
+let keys = [], types = [], choices = [];  // per column
+let shown = null;                         // keys of the columns to show, or null for the defaults
+let cols = [], view = [];
+let sel = { i: 0, j: 0, i2: 0, j2: 0 };
+let off = {};                             // key -> the filter values that are unticked
+let sort = { ...DEFAULT_SORT };
+let widths = {};                          // key -> pixels, for columns the user resized
+let expanded = new Set(), showEmpty = new Set();  // row ids
+let limit = 200;                          // how many rows of the view are drawn; grows on scrolling
+let fileName = '', fileId = '', version = null;        // version says which state of the file rows came from
+
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const esc = s => String(s).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+const trunc = (s, n) => s.length > n ? s.slice(0, n).replace(/\s+\S*$/, '') + '…' : s;
+const rowNumber = r => rows.indexOf(r) + 1;  // as the chat and other spreadsheets count, with the header as 1
+
+/* ---- column types ---- */
+
+const DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: (\d{1,2}:\d{2}))?$/;
+const URLS = /(https?:\/\/|github\.com\/)/;
+const ATTACHMENT = /([^,]+?) \((https?:\/\/[^)]+)\)/g;
+
+// '5/26/2026' -> '2026-05-26'; anything else unchanged
+function iso(v) {
+  const m = v.trim().match(DATE);
+  return m ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}${m[4] ? ' ' + m[4].padStart(5, '0') : ''}` : v;
+}
+
+// The separate values in a cell; repeats are dropped
+const split = v => [...new Set(v.split(',').map(x => x.trim()).filter(Boolean))];
+const valuesOf = (r, c) => types[c] === 'multipleSelects' ? split(r[c]) : r[c].trim() ? [r[c].trim()] : [];
+const isSelect = c => types[c] === 'singleSelect' || types[c] === 'multipleSelects';
+
+// Guess a column's type from its filled values
+function infer(vals) {
+  if (!vals.length) return 'text';
+  if (vals.every(v => v === 'checked')) return 'checkbox';
+  if (vals.every(v => DATE.test(v))) return vals.some(v => v.includes(':')) ? 'dateTime' : 'date';
+  if (vals.every(v => v.match(ATTACHMENT))) return 'attachments';
+  if (vals.filter(v => URLS.test(v)).length >= vals.length / 2) return 'url';
+  if (vals.some(v => v.includes('\n'))) return 'multilineText';
+  // Categories recur: few distinct values relative to how often the column is filled
+  const parts = vals.flatMap(split), n = new Set(parts).size;
+  if (n <= Math.max(12, parts.length / 4) && n < .8 * parts.length && !vals.every(v => !isNaN(v)))
+    return vals.some(v => v.includes(',')) ? 'multipleSelects' : 'singleSelect';
+  return vals.some(v => v.length > 200) ? 'multilineText' : 'text';
+}
+
+// Work out column names, types, and choices, after loading or a change to the columns
+function analyze() {
+  const seen = {};
+  keys = rows[0].map(h => {
+    const name = h.trim() || 'Untitled', n = seen[name] = (seen[name] || 0) + 1;
+    return n > 1 ? `${name} #${n}` : name;
+  });
+  types = keys.map((_, c) => infer(rows.slice(1).map(r => r[c].trim()).filter(Boolean)));
+  choices = keys.map((k, c) => {
+    if (!isSelect(c)) return [];
+    const n = counts(c);
+    n.delete(NONE);
+    return [...n.keys()].sort((a, b) => n.get(b) - n.get(a) || a.localeCompare(b));  // commonest first
+  });
+  layoutColumns();
+}
+
+// How many rows have each value of a column
+function counts(c) {
+  const n = new Map();
+  for (const r of rows.slice(1)) {
+    const vs = valuesOf(r, c);
+    for (const v of vs.length ? vs : [NONE]) n.set(v, (n.get(v) || 0) + 1);
+  }
+  return n;
+}
+
+function inOrder(key, vals) {
+  const rank = v => { const i = (ORDER[key] || []).indexOf(v); return v === NONE ? 1e6 : i < 0 ? 1e5 : i; };
+  return vals.slice().sort((a, b) => rank(a) - rank(b) || iso(a).localeCompare(iso(b), undefined, { numeric: true }));
+}
+
+function defaultColumns() {
+  const known = Object.keys(DEFAULT_COLS).filter(k => keys.includes(k));
+  return known.length ? known : keys.filter((_, c) => rows.length < 2 || rows.slice(1).some(r => r[c].trim())).slice(0, 10);
+}
+
+// The columns to show: the default ones first, in their own order, then the rest as in the file
+function layoutColumns() {
+  const on = new Set(shown || defaultColumns());
+  cols = [...new Set([...Object.keys(DEFAULT_COLS), ...keys])].filter(k => on.has(k) && keys.includes(k)).map(k => keys.indexOf(k));
+  $('cols-button').textContent = `Columns ${cols.length}/${keys.length}`;
+}
+
+const width = c => widths[keys[c]] || DEFAULT_COLS[keys[c]] || TYPE_WIDTHS[types[c]] || 130;
+
+/* ---- load and save ---- */
+
+let state = 0, savedState = 0, lastState = 0;  // numbers for the current contents of rows, and the contents last saved
+let saving = false;
+
+async function load() {
+  const d = await (await fetch('/api/data')).json();
+  const draft = JSON.parse(sessionStorage.getItem('draft ' + d.id) || 'null');
+  rows = draft ? draft.rows : d.rows.length ? d.rows : [['']];
+  nextId = 0;
+  if (draft) rows.forEach((r, i) => { r.id = draft.rowIds[i]; });
+  nextId = Math.max(-1, ...(draft ? [...draft.rowIds, ...draft.colIds, ...draft.file.rowIds, ...draft.file.colIds] : [])) + 1;
+  colIds = draft ? draft.colIds : [];
+  square();
+  file = draft ? draft.file : { rowIds: rows.map(r => r.id), colIds: colIds.slice(), fixed: d.fixed, lost: d.lost,
+                                locked: d.locked.map(([r, c]) => ({ r, c, text: rows[r][c] })) };
+  version = draft ? draft.version : d.version;
+  undos = []; redos = [];
+  savedState = ++lastState;
+  state = draft ? ++lastState : savedState;
+  if (fileId !== d.id) { fileId = d.id; fileName = d.name; restoreView(); }
+  analyze();
+  refreshView(false);
+  showState();
+}
+
+// Give every row an id and the same number of cells
+function square() {
+  const n = rows.reduce((m, r) => Math.max(m, r.length), 1);
+  for (const r of rows) {
+    while (r.length < n) r.push('');
+    r.id ??= nextId++;
+  }
+  while (colIds.length < n) colIds.push(nextId++);
+  colIds.length = n;
+  byId = new Map(rows.map(r => [r.id, r]));
+}
+
+const isDirty = () => state !== savedState;
+
+// Write the whole table to the file. Only Ctrl+S and the Save button do this.
+async function save() {
+  finishEdit();
+  closePop();
+  if (!isDirty() || saving) return;
+  saving = true;
+  showSaved('Saving…');
+  const sending = state, rowIds = rows.map(r => r.id), sentCols = colIds.slice();
+  const from = (ids, old) => { const at = new Map(old.map((id, i) => [id, i])); return ids.map(id => at.get(id) ?? null); };
+  try {
+    const r = await fetch('/api/data', { method: 'POST', headers: { 'content-type': 'application/json' },
+                                         body: JSON.stringify({ version, rows,
+                                           rowsFrom: from(rowIds, file.rowIds), colsFrom: from(sentCols, file.colIds) }) });
+    if (r.status === 409) { showConflict(); return; }
+    if (!r.ok) throw new Error((await r.json()).error);
+    const saved = await r.json();
+    version = saved.version;
+    savedState = sending;
+    file = { ...file, rowIds, colIds: sentCols };
+    if (saved.locked) {
+      file.lost = saved.lost;
+      file.locked = saved.locked.map(([r, c], i) => ({ r, c, text: saved.lockedText[i] }));
+      if (restoreLocked()) render();
+    }
+    showState();
+  } catch (e) {
+    showSaved(`Not saved: ${e.message} `, true, '<button onclick="save()">Try again</button>');
+  } finally { saving = false; }
+}
+
+function showSaved(text, warn, buttons = '') {
+  $('saved').textContent = text;
+  $('saved').classList.toggle('warn', !!warn);
+  $('saved').insertAdjacentHTML('beforeend', buttons);
+}
+
+function showState() {
+  const lost = file.lost.length ? `(saving will remove ${file.lost.join(', ')} from the file) ` : '';
+  if (isDirty()) showSaved('Unsaved changes ' + lost, !!lost, '<button onclick="save()" title="Ctrl+S">Save</button>');
+  else showSaved('Saved');
+}
+
+function showConflict() {
+  showSaved('Not saved: the file was changed by another program. ', true,
+    '<button onclick="discard()">Discard my changes</button> <button onclick="overwrite()">Keep mine</button>');
+}
+
+function discard() {
+  sessionStorage.removeItem('draft ' + fileId);
+  load();
+}
+
+async function overwrite() {
+  version = (await (await fetch('/api/version')).json()).data;
+  save();
+}
+
+// Keep unsaved changes across a page reload; false if they do not fit in the browser's storage
+function keepDraft() {
+  if (!fileName) return true;
+  try {
+    if (isDirty()) sessionStorage.setItem('draft ' + fileId, JSON.stringify({ version, rows, rowIds: rows.map(r => r.id), colIds, file }));
+    else sessionStorage.removeItem('draft ' + fileId);
+    return true;
+  } catch (e) { return false; }
+}
+
+// Whether reloading now would interrupt something
+const busy = () => saving || !!editing || !!onPopClose;
+
+// Pick up changes made to the file by other programs
+setInterval(async () => {
+  const before = version;
+  if (!version || isDirty() || busy()) return;
+  const v = await fetch('/api/version').then(r => r.json()).catch(() => null);
+  if (v && v.data !== version && version === before && !isDirty() && !busy()) load();
+}, 2000);
+
+let reloading = false;  // the shell is refreshing the page, so there is no need to warn
+addEventListener('beforeunload', e => {
+  saveView();
+  keepDraft();
+  if ((isDirty() || saving) && !reloading) e.preventDefault();
+});
+
+// View settings: columns and widths are remembered for good, the rest until the tab closes
+function saveView() {
+  if (!fileName) return;
+  localStorage.setItem('columns ' + fileId, JSON.stringify({ shown, widths }));
+  sessionStorage.setItem('view ' + fileId, JSON.stringify({ q: search.value, off, sort, sel, limit,
+    expanded: [...expanded], top: grid.scrollTop, left: grid.scrollLeft }));
+}
+
+let scrollTo = null;
+function restoreView() {
+  ({ shown, widths } = { shown: null, widths: {}, ...JSON.parse(localStorage.getItem('columns ' + fileId) || '{}') });
+  off = structuredClone(DEFAULT_OFF);
+  const v = JSON.parse(sessionStorage.getItem('view ' + fileId) || 'null');
+  if (!v) return;
+  ({ off, sort, sel, limit } = v);
+  search.value = v.q;
+  expanded = new Set(v.expanded);
+  scrollTo = v;
+}
+
+/* ---- changing the data ---- */
+
+let undos = [], redos = [];
+const snapshot = () => ({ state, colIds: colIds.slice(), rows: rows.map(r => Object.assign(r.slice(), { id: r.id })) });
+
+// Run fn, which modifies rows, as one undoable step
+function change(fn) {
+  undos.push(snapshot());
+  if (undos.length > 100) undos.shift();
+  redos = [];
+  const before = keys;
+  const was = view;
+  view = view.slice();
+  fn();
+  const problem = notAllowed();
+  if (problem) {
+    ({ rows, colIds } = undos.pop());
+    view = was;
+    square();
+    render();
+    showSaved(problem, true);
+    return false;
+  }
+  state = ++lastState;
+  afterChange(before);
+  return true;
+}
+
+// Why the change just made to rows cannot be saved to an Excel file, if so
+function notAllowed() {
+  const startsWith = (ids, old) => old.every((id, i) => ids[i] === id);
+  if (file.fixed && !(startsWith(rows.map(r => r.id), file.rowIds) && startsWith(colIds, file.colIds)))
+    return `Rows and columns can only be added at the end, because ${file.fixed}.`;
+  if (file.locked.some(x => rows[x.r]?.[x.c] !== x.text)) return 'Formulas and merged cells cannot be edited here.';
+  return '';
+}
+
+// Show formula cells as the file has them; true if any differed
+function restoreLocked() {
+  const differ = file.locked.filter(x => rows[x.r] && rows[x.r][x.c] !== x.text);
+  for (const x of differ) rows[x.r][x.c] = x.text;
+  return differ.length > 0;
+}
+
+function afterChange(before) {
+  square();
+  if (rows[0].length !== before.length || rows[0].some((h, c) => (h.trim() || 'Untitled') !== before[c].replace(/ #\d+$/, ''))) {
+    analyze();
+    // Carry a renamed column's settings over to its new name
+    if (keys.length === before.length) {
+      const to = k => before.includes(k) ? keys[before.indexOf(k)] : k;
+      const rename = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [to(k), v]));
+      if (shown || before.some((k, c) => k !== keys[c])) shown = (shown || cols.map(c => before[c]).concat(Object.keys(DEFAULT_COLS).filter(k => before.includes(k)))).map(to);
+      widths = rename(widths); off = rename(off); sort = { ...sort, key: to(sort.key) };
+      layoutColumns();
+    }
+  }
+  showState();
+  const had = new Set(view);
+  view = view.filter(id => byId.has(id));
+  if (rows.some(r => r.id && !had.has(r.id) && !knownHidden.has(r.id))) refreshView(false); else render();
+}
+
+function timeTravel(from, to) {
+  if (!from.length) return;
+  to.push(snapshot());
+  const before = keys;
+  ({ rows, state, colIds } = from.pop());
+  restoreLocked();
+  afterChange(before);
+}
+const undo = () => timeTravel(undos, redos);
+const redo = () => timeTravel(redos, undos);
+
+function setCell(id, c, v) {
+  if (byId.get(id)[c] === v) return;
+  change(() => { byId.get(id)[c] = v; });
+}
+
+// Call fn(row, column) for every selected cell
+function eachSelected(fn) {
+  const b = box();
+  for (let i = b.top; i <= b.bottom; i++) for (let j = b.left; j <= b.right; j++) fn(byId.get(view[i]), cols[j]);
+}
+
+function clearCells() {
+  if (view.length) change(() => eachSelected((r, c) => { r[c] = ''; }));
+}
+
+// Add a row after position `after` in the file, shown at position i of the view
+function insertRow(after, i) {
+  const r = Object.assign(Array(keys.length).fill(''), { id: nextId++ });
+  if (!change(() => {
+    rows.splice(after + 1, 0, r);
+    view.splice(i, 0, r.id);
+  })) return;
+  grid.focus();
+  select(i, 0);
+}
+
+function deleteRows() {
+  const b = box(), gone = new Set(view.slice(b.top, b.bottom + 1));
+  change(() => { rows = rows.filter(r => !gone.has(r.id)); });
+}
+
+function insertColumn(c) {
+  const on = cols.map(x => keys[x]);
+  if (!change(() => {
+    for (const r of rows) r.splice(c, 0, '');
+    colIds.splice(c, 0, nextId++);
+    let name = 'New column';
+    for (let n = 2; rows[0].includes(name); n++) name = 'New column ' + n;
+    rows[0][c] = name;
+  })) return;
+  shown = [...on, keys[c]];
+  layoutColumns();
+  render();
+  editHeader(c);
+}
+
+function deleteColumn(c) {
+  change(() => { for (const r of rows) r.splice(c, 1); colIds.splice(c, 1); if (!rows[0].length) rows = [['']]; });
+}
+
+/* ---- view: search, filter, sort ---- */
+
+let knownHidden = new Set();  // ids of the rows the search and filters leave out
+
+function refreshView(toTop = true) {
+  const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const active = keys.map((k, c) => [c, new Set(off[k])]).filter(([, x]) => x.size);
+  const match = r => active.every(([c, x]) => {
+    const vs = valuesOf(r, c);  // a row with several values matches if any of them is ticked
+    return vs.length ? vs.some(v => !x.has(v)) : !x.has(NONE);
+  }) && (!words.length || (hay => words.every(w => hay.includes(w)))(r.join(' ').toLowerCase()));
+
+  const all = rows.slice(1), c = keys.indexOf(sort.key), found = all.filter(match);
+  if (c >= 0) {
+    const key = new Map(found.map(r => [r, sortKey(r, c)]));
+    found.sort((a, b) => {
+      const x = key.get(a), y = key.get(b);
+      if (x === null || y === null) return (x === null) - (y === null);  // empty cells go last either way
+      if (typeof x !== typeof y) return sort.dir * (typeof x === 'number' ? -1 : 1);
+      return sort.dir * (typeof x === 'number' ? x - y : x.localeCompare(y));
+    });
+  }
+  view = found.map(r => r.id);
+  knownHidden = new Set(all.map(r => r.id));
+  for (const id of view) knownHidden.delete(id);
+  if (toTop) { limit = 200; grid.scrollTop = 0; sel = { i: 0, j: sel.j, i2: 0, j2: sel.j }; }
+  render();
+}
+
+function sortKey(r, c) {
+  const vs = valuesOf(r, c);
+  if (!vs.length) return null;
+  const order = ORDER[keys[c]];
+  if (order) return order.includes(vs[0]) ? order.indexOf(vs[0]) : 99;
+  const n = Number(r[c].replace(/[$,%]/g, ''));
+  return isNaN(n) ? iso(vs.join(', ')).toLowerCase() : n;
+}
+
+function sortBy(c) {
+  if (sort.key === keys[c]) sort.dir *= -1;
+  else sort = { key: keys[c], dir: /^date/.test(types[c]) ? -1 : 1 };  // newest first
+  refreshView();
+}
+
+function resetView() {
+  search.value = '';
+  off = structuredClone(DEFAULT_OFF);
+  sort = { ...DEFAULT_SORT };
+  expanded.clear();
+  refreshView();
+}
+
+search.addEventListener('input', () => refreshView());
+search.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { search.value = ''; refreshView(); }
+  if (e.key === 'Escape' || e.key === 'Enter') grid.focus();
+});
+
+const isFiltered = c => !!off[keys[c]]?.length;
+
+function clearFilter(c) {
+  delete off[keys[c]];
+  refreshView();
+}
+
+/* ---- drawing ---- */
+
+const NUM_W = 54;  // width of the row number column
+addEventListener('resize', () => render());
+
+function render() {
+  const head = document.querySelector('thead'), body = document.querySelector('tbody');
+  // Columns stretch to fill the window, or keep their widths and scroll if there are too many
+  const total = cols.reduce((a, c) => a + width(c), 0), stretch = Math.max(1, (grid.clientWidth - NUM_W) / total);
+  document.querySelector('table').style.width = NUM_W + total * stretch + 'px';
+  document.querySelector('colgroup').innerHTML = `<col style="width:${NUM_W}px">` + cols.map(c => `<col style="width:${width(c) * stretch}px">`).join('');
+  head.innerHTML = '<tr><th class="num"></th>' + cols.map(c => {
+    const on = sort.key === keys[c];
+    return `<th data-c="${c}" class="${on ? 'sorted' : ''}${isFiltered(c) ? ' filtered' : ''}" title="${esc(keys[c])}">${esc(SHORT[keys[c]] || keys[c].toLowerCase())}` +
+      (on ? `<span class="arrow">${sort.dir < 0 ? '&darr;' : '&uarr;'}</span>` : '') +
+      `<button class="filter" tabindex="-1" title="Filter" aria-label="Filter ${esc(keys[c])}"><svg viewBox="0 0 12 12"><path d="M0 1h12L7.5 6.5V11L4.5 9.5v-3z"/></svg></button><span class="grip" data-grip="${c}"></span></th>`;
+  }).join('') + '</tr>';
+
+  const number = new Map(rows.map((r, n) => [r.id, n + 1]));
+  body.innerHTML = view.slice(0, limit).map((id, i) => {
+    const r = byId.get(id), open = expanded.has(id);
+    return `<tr class="row${open ? ' open' : ''}" data-i="${i}"><td class="num" title="Show every field">${number.get(id)}</td>` +
+      cols.map((c, j) => `<td data-j="${j}" class="${cellClass(c)}">${cellHtml(r, c)}</td>`).join('') + '</tr>' + (open ? detailRow(r) : '');
+  }).join('');
+
+  $('count').innerHTML = `Showing <b>${view.length.toLocaleString()}</b> of ${(rows.length - 1).toLocaleString()} rows`;
+  $('empty').classList.toggle('hidden', view.length > 0);
+  search.classList.toggle('narrowed', !!search.value.trim());
+  $('chips').innerHTML = keys.map((k, c) => !isFiltered(c) ? '' :
+    `<button onclick="clearFilter(${c})" title="Clear this filter">${esc(SHORT[k] || k.toLowerCase())} &times;</button>`).join('');
+  if (scrollTo) { grid.scrollTop = scrollTo.top; grid.scrollLeft = scrollTo.left; scrollTo = null; }
+  sel = { i: clamp(sel.i, 0, Math.max(0, view.length - 1)), j: clamp(sel.j, 0, Math.max(0, cols.length - 1)),
+          i2: clamp(sel.i2, 0, Math.max(0, view.length - 1)), j2: clamp(sel.j2, 0, Math.max(0, cols.length - 1)) };
+  paintSel();
+}
+
+// Draw more rows as the end comes near
+grid.addEventListener('scroll', () => {
+  if (limit < view.length && grid.scrollTop + grid.clientHeight > grid.scrollHeight - 800) { limit += 200; render(); }
+});
+
+const asText = c => choices[c].length > MAX_TAG_CHOICES && !ALWAYS_TAG.has(keys[c]);
+
+function cellClass(c) {
+  if (c === 0) return 'nm';
+  return { date: 'date', dateTime: 'date', checkbox: 'chk', url: 'links', attachments: 'links' }[types[c]] || (isSelect(c) ? 'who' : 'txt');
+}
+
+// A cell's contents; full also shows everything that a table cell cuts short
+function cellHtml(r, c, full) {
+  const v = r[c];
+  if (c === 0 && !full) return v.trim() ? esc(v) : '<span class="untitled">(untitled)</span>';
+  if (!v.trim()) return '';
+  if (isSelect(c)) return asText(c) ? esc(valuesOf(r, c).join(', ')) : `<div class="tags">${valuesOf(r, c).map(x => tag(c, x)).join('')}</div>`;
+  switch (types[c]) {
+    case 'date': return esc(iso(v));
+    case 'dateTime': return esc(full ? iso(v) : iso(v).slice(0, 10));
+    case 'checkbox': return v === 'checked' ? '&#10003;' : esc(v);
+    case 'url': return links(v, full);
+    case 'attachments': return [...v.matchAll(ATTACHMENT)].map(m => link(m[2], m[1].trim())).join('') || esc(v);
+    default: return full ? linkify(v) : esc(trunc(v, 200));
+  }
+}
+
+function tag(c, v) {
+  const hue = COLOR[v] || HUES[Math.max(0, choices[c].indexOf(v)) % HUES.length];
+  return `<span class="tag" style="--k:${hue}">${esc(v)}</span>`;
+}
+
+const link = (url, label) => `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(url)}">${esc(label)}</a>`;
+
+// Links, shortened to fit a narrow column: owner/repo for GitHub, otherwise the host and last
+// part of the path. Other text in the cell is kept as it is.
+function links(v, full) {
+  return v.split(/[;\s]+/).filter(Boolean).map(piece => {
+    if (!/^(https?:\/\/|github\.com\/)\S/.test(piece)) return `<span class="plain">${esc(piece)}</span> `;
+    const u = piece.replace(/[.,)]+$/, ''), href = u.startsWith('http') ? u : 'https://' + u;
+    const m = href.match(/^https?:\/\/([^/?#]+)([^?#]*)/);
+    if (full || !m) return link(href, u);
+    const path = m[2].replace(/^\/|\/$/g, ''), host = m[1].replace(/^www\./, '');
+    return link(href, host === 'github.com' && path ? path : host + (path ? ' /' + path.split('/').pop() : ''));
+  }).join('');
+}
+
+// Text with its bare links made clickable
+function linkify(v) {
+  return v.split(/(https?:\/\/[^\s<>"]+[^\s<>".,;:)])/).map((x, i) => i % 2 ? link(x, x) : esc(x)).join('');
+}
+
+// The fields of an expanded row; empty ones are offered behind a button
+function detailRow(r) {
+  const all = showEmpty.has(r.id), empty = keys.filter((_, c) => !r[c].trim()).length;
+  const fields = keys.map((k, c) => !all && !r[c].trim() ? '' :
+    `<dt>${esc(k)}</dt><dd data-c="${c}" class="${cellClass(c).replace('nm', '').replace(/who|txt/, 'full')}">${cellHtml(r, c, true)}</dd>`).join('');
+  return `<tr class="detail" data-id="${r.id}"><td colspan="${cols.length + 1}"><dl class="detail-inner">${fields}</dl>` +
+    (empty ? `<button class="more">${all ? 'Hide empty fields' : `+ ${empty} empty fields`}</button>` : '') + '</td></tr>';
+}
+
+function toggleRow(id) {
+  if (!expanded.delete(id)) expanded.add(id);
+  render();
+}
+
+/* ---- selection ---- */
+
+const box = () => ({ top: Math.min(sel.i, sel.i2), bottom: Math.max(sel.i, sel.i2), left: Math.min(sel.j, sel.j2), right: Math.max(sel.j, sel.j2) });
+const cellAt = (i, j) => document.querySelector(`tr.row[data-i="${i}"] > td[data-j="${j}"]`);
+
+function paintSel() {
+  for (const el of document.querySelectorAll('td.in, td.at')) el.classList.remove('in', 'at');
+  const b = box();
+  if (b.top !== b.bottom || b.left !== b.right)
+    for (let i = b.top; i <= Math.min(b.bottom, limit); i++) for (let j = b.left; j <= b.right; j++) cellAt(i, j)?.classList.add('in');
+  cellAt(sel.i, sel.j)?.classList.add('at');
+}
+
+function select(i, j, i2 = i, j2 = j, scroll = true) {
+  const I = Math.max(0, view.length - 1), J = Math.max(0, cols.length - 1);
+  sel = { i: clamp(i, 0, I), j: clamp(j, 0, J), i2: clamp(i2, 0, I), j2: clamp(j2, 0, J) };
+  if (sel.i2 >= limit) { limit = sel.i2 + 200; render(); } else paintSel();
+  if (scroll) {
+    reveal(cellAt(sel.i2, sel.j2));
+    if (sel.j2 === 0) grid.scrollLeft = 0;  // bring the row numbers back too
+  }
+}
+
+// Scroll just enough to show an element, allowing for the header
+function reveal(el) {
+  if (!el) return;
+  const g = grid.getBoundingClientRect(), r = el.getBoundingClientRect(), top = g.top + 34, bottom = g.top + grid.clientHeight, right = g.left + grid.clientWidth;
+  if (r.top < top) grid.scrollTop -= top - r.top; else if (r.bottom > bottom) grid.scrollTop += Math.min(r.bottom - bottom, r.top - top);
+  if (r.left < g.left) grid.scrollLeft -= g.left - r.left; else if (r.right > right) grid.scrollLeft += Math.min(r.right - right, r.left - g.left);
+}
+
+let drag = null;  // 'cells' while selecting, or details of the column being resized
+
+grid.addEventListener('mousedown', e => {
+  if (e.target === editor || e.target.closest('a')) return;
+  finishEdit();
+  const at = document.elementFromPoint(e.clientX, e.clientY) || e.target;  // finishing an edit may have redrawn the table
+  const td = at.closest('tr.row > td[data-j]'), dd = at.closest('dd');
+  if (at.dataset.grip) {
+    const c = +at.dataset.grip;
+    drag = { c, x: e.clientX, w: width(c), scale: at.parentElement.offsetWidth / width(c) };
+  } else if (at.closest('.filter')) {
+    e.preventDefault();
+    openFilter(+at.closest('th').dataset.c);
+    return;
+  } else if (e.button === 0 && at.closest('th[data-c]')) sortBy(+at.closest('th').dataset.c);
+  else if (e.button === 0 && at.closest('td.num')) toggleRow(view[+at.closest('tr').dataset.i]);
+  else if (at.closest('.more')) {
+    const id = +at.closest('tr').dataset.id;
+    if (!showEmpty.delete(id)) showEmpty.add(id);
+    render();
+  } else if (dd) {
+    if (e.button || e.detail > 1) return;
+    // Wait for the click to finish, so that text can still be selected by dragging
+    dd.addEventListener('mouseup', () => {
+      if (getSelection().isCollapsed) edit(+dd.closest('tr').dataset.id, +dd.dataset.c, dd);
+    }, { once: true });
+    return;
+  } else if (td) {
+    const i = +td.parentElement.dataset.i, j = +td.dataset.j, b = box();
+    if (e.button === 2 && i >= b.top && i <= b.bottom && j >= b.left && j <= b.right) return;  // keep the selection for the menu
+    if (e.shiftKey) select(sel.i, sel.j, i, j, false); else select(i, j, i, j, false);
+    if (e.button === 0) { drag = 'cells'; grid.classList.add('selecting'); }
+  } else return;
+  e.preventDefault();
+  grid.focus({ preventScroll: true });
+});
+
+addEventListener('mousemove', e => {
+  if (!drag) return;
+  if (drag !== 'cells') {
+    widths[keys[drag.c]] = Math.max(36, Math.round(drag.w + (e.clientX - drag.x) / drag.scale));
+    document.querySelectorAll('col')[cols.indexOf(drag.c) + 1].style.width = width(drag.c) * drag.scale + 'px';
+    return;
+  }
+  const td = e.target.closest?.('tr.row > td[data-j]');
+  if (!td) return;
+  const i = +td.parentElement.dataset.i, j = +td.dataset.j;
+  if (i !== sel.i2 || j !== sel.j2) select(sel.i, sel.j, i, j, false);
+});
+
+addEventListener('mouseup', () => {
+  if (drag && drag !== 'cells') { saveView(); render(); }
+  drag = null;
+  grid.classList.remove('selecting');
+});
+
+grid.addEventListener('dblclick', e => { if (e.target.closest('tr.row > td[data-j]') && !e.target.closest('a')) editSelected(); });
+
+/* ---- editing ---- */
+
+let editing = null;  // the row id and column in the text editor
+
+function editSelected(text) {
+  if (!view.length || !cols.length) return;
+  select(sel.i, sel.j);
+  edit(view[sel.i], cols[sel.j], cellAt(sel.i, sel.j), text);
+}
+
+// Edit a cell, in the way that suits its column. text is what was typed to start, if anything.
+function edit(id, c, el, text) {
+  if (types[c] === 'checkbox' && ['', 'checked'].includes(byId.get(id)[c])) setCell(id, c, byId.get(id)[c] ? '' : 'checked');
+  else if (isSelect(c)) pickValues(id, c, el, text);
+  else editText(id, c, el, text);
+}
+
+function editHeader(c) {
+  const th = document.querySelector(`th[data-c="${c}"]`);
+  reveal(th);
+  editText(0, c, th);
+  editor.select();
+}
+
+function editText(id, c, el, text) {
+  editing = { id, c, was: byId.get(id)[c] };
+  const g = grid.getBoundingClientRect(), r = el.getBoundingClientRect(), long = editing.was.length > 40;
+  editor.value = text ?? editing.was;
+  editor.classList.remove('hidden');
+  editor.style.width = Math.min(Math.max(r.width, long ? 380 : 130), grid.clientWidth - 8) + 'px';
+  editor.style.left = clamp(r.left - g.left, 2, Math.max(2, grid.clientWidth - editor.offsetWidth - 4)) + grid.scrollLeft + 'px';
+  editor.style.top = r.top - g.top - 1 + grid.scrollTop + 'px';
+  editor.style.minHeight = Math.min(r.height, 300) + 'px';
+  fitEditor();
+  editor.focus({ preventScroll: true });
+  editor.setSelectionRange(editor.value.length, editor.value.length);
+}
+
+function fitEditor() {
+  editor.style.height = '0';
+  editor.style.height = Math.min(editor.scrollHeight + 4, Math.max(120, grid.clientHeight * .6)) + 'px';
+}
+editor.addEventListener('input', fitEditor);
+
+function finishEdit(keep = true) {
+  if (!editing) return;
+  const { id, c, was } = editing, v = editor.value;
+  editing = null;
+  editor.classList.add('hidden');
+  grid.focus({ preventScroll: true });
+  // A text box turns \r\n into \n, so compare the same way to leave untouched cells alone
+  if (keep && v !== was.replace(/\r\n?/g, '\n') && byId.has(id)) setCell(id, c, v);
+}
+editor.addEventListener('blur', () => finishEdit());
+
+editor.addEventListener('keydown', e => {
+  e.stopPropagation();
+  const inTable = editing && editing.id === view[sel.i] && editing.c === cols[sel.j];
+  if (e.key === 'Escape') finishEdit(false);
+  else if (e.key === 'Enter' && !e.altKey && !e.shiftKey) { finishEdit(); if (inTable) select(sel.i + 1, sel.j); }
+  else if (e.key === 'Enter') { editor.setRangeText('\n', editor.selectionStart, editor.selectionEnd, 'end'); fitEditor(); }
+  else if (e.key === 'Tab') { finishEdit(); if (inTable) select(sel.i, sel.j + (e.shiftKey ? -1 : 1)); }
+  else return;
+  e.preventDefault();
+});
+
+/* ---- pop-ups ---- */
+
+let onPopClose = null;  // saves the value picker's changes
+
+function openPop(x, y, fill) {
+  closePop();
+  pop.replaceChildren();
+  fill();
+  pop.classList.remove('hidden');
+  pop.style.left = clamp(x, 4, Math.max(4, innerWidth - pop.offsetWidth - 4)) + 'px';
+  pop.style.top = clamp(y, 4, Math.max(4, innerHeight - pop.offsetHeight - 4)) + 'px';
+}
+
+function closePop() {
+  pop.classList.add('hidden');
+  const fn = onPopClose;
+  onPopClose = null;
+  if (fn) fn();
+}
+addEventListener('mousedown', e => { if (!e.target.closest('#pop')) closePop(); }, true);
+addEventListener('blur', closePop);  // a click on the chats
+pop.addEventListener('keydown', e => {
+  e.stopPropagation();
+  if (e.key === 'Escape') { closePop(); grid.focus(); }
+});
+
+function menuItem(label, fn) {
+  const el = document.createElement(label ? 'button' : 'hr');
+  if (label) { el.className = 'item'; el.textContent = label; el.onclick = () => { closePop(); grid.focus(); fn(); }; }
+  pop.append(el);
+}
+
+// A menu of checkboxes. options are [value, label, count]; onChange gets the ticked values.
+// Long lists get a search box, and then All and None apply to the options it finds.
+function checklist(at, options, ticked, onChange, extra = []) {
+  openPop(at.left, at.bottom + 4, () => {
+    pop.innerHTML = '<input type="text" placeholder="Find" aria-label="Find"><div class="acts"></div><div class="list"></div>';
+    const input = pop.firstChild, list = pop.lastChild;
+    let found = options;
+    const draw = () => {
+      const q = input.value.trim().toLowerCase();
+      found = options.filter(o => o[1].toLowerCase().includes(q));
+      list.innerHTML = found.map(([v, label, n]) => `<label><input type="checkbox"${ticked.has(v) ? ' checked' : ''}>` +
+        `<span title="${esc(label)}">${esc(trunc(label, 80))}</span>${n === undefined ? '' : `<small>${n}</small>`}</label>`).join('');
+      list.querySelectorAll('input').forEach((el, i) => {
+        el.onchange = () => { el.checked ? ticked.add(found[i][0]) : ticked.delete(found[i][0]); onChange(ticked); };
+      });
+    };
+    const action = (label, fn) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.onclick = () => { fn(); draw(); onChange(ticked); };
+      pop.children[1].append(b);
+    };
+    action('All', () => found.forEach(o => ticked.add(o[0])));
+    action('None', () => found.forEach(o => ticked.delete(o[0])));
+    for (const [label, values] of extra) action(label, () => { ticked = new Set(values); });
+    input.oninput = draw;
+    input.classList.toggle('hidden', options.length <= 10);
+    draw();
+  });
+  if (options.length > 10) pop.firstChild.focus();
+}
+
+// Tick which values of a column to show. A column of mostly distinct text works too, through the search box.
+function openFilter(c) {
+  const k = keys[c], n = counts(c), all = inOrder(k, [...n.keys()]);
+  checklist(document.querySelector(`th[data-c="${c}"]`).getBoundingClientRect(), all.map(v => [v, iso(v) || '(none)', n.get(v)]),
+    new Set(all.filter(v => !(off[k] || []).includes(v))),
+    on => { off[k] = all.filter(v => !on.has(v)); refreshView(); });
+}
+
+function openColumns(button) {
+  checklist(button.getBoundingClientRect(), keys.map(k => [k, k]), new Set(cols.map(c => keys[c])),
+    on => { shown = [...on]; layoutColumns(); saveView(); render(); }, [['Default', defaultColumns()]]);
+}
+
+// Choose a cell's value from those used in its column, or type a new one
+function pickValues(id, c, el, text = '') {
+  const multi = types[c] === 'multipleSelects', was = byId.get(id)[c], at = el.getBoundingClientRect();
+  let now = multi ? was.split(',').map(v => v.trim()).filter(Boolean) : [was.trim()].filter(Boolean);
+  const before = now.join(',');
+  openPop(at.left, Math.min(at.bottom + 2, innerHeight - 300), () => {
+    pop.innerHTML = `<input type="text" aria-label="Value" placeholder="Find or add a value"><div class="list"></div>`;
+    const input = pop.firstChild, list = pop.lastChild;
+    const toggle = v => {
+      if (multi) now = now.includes(v) ? now.filter(x => x !== v) : [...now, v];
+      else { now = v ? [v] : []; closePop(); grid.focus(); return; }
+      input.value = '';
+      draw();
+      input.focus();
+    };
+    let items = [];
+    const draw = () => {
+      const q = input.value.trim(), known = inOrder(keys[c], [...new Set([...choices[c], ...now])]);
+      items = known.filter(v => v.toLowerCase().includes(q.toLowerCase()));
+      if (q && !known.some(v => v.toLowerCase() === q.toLowerCase())) items.push(q);
+      if (!multi && !q && was) items.push(NONE);
+      list.innerHTML = items.map((v, i) => `<button class="item${q && !i ? ' first' : ''}">` +
+        (multi ? `<input type="checkbox" tabindex="-1" style="pointer-events: none"${now.includes(v) ? ' checked' : ''}>` : '') +
+        (v === NONE ? 'Clear' : known.includes(v) ? tag(c, v) : `Add “${esc(v)}”`) + '</button>').join('');
+      [...list.children].forEach((b, i) => { b.onclick = () => toggle(items[i]); });
+    };
+    input.value = text;
+    input.oninput = draw;
+    input.onkeydown = e => {
+      if (e.key === 'Enter' && input.value.trim() && items.length) toggle(items[0]);
+      else if (e.key === 'Enter' || e.key === 'Tab') { closePop(); grid.focus(); }
+      else return;
+      e.preventDefault();
+    };
+    draw();
+  });
+  pop.querySelector('input').focus();
+  // One undo step, however many values were toggled
+  onPopClose = () => {
+    if (now.join(',') === before || !byId.has(id)) return;
+    for (const v of now) if (!choices[c].includes(v)) choices[c].push(v);
+    setCell(id, c, now.join(','));
+  };
+}
+
+/* ---- right-click menus ---- */
+
+grid.addEventListener('contextmenu', e => {
+  const th = e.target.closest('th[data-c]'), td = e.target.closest('tr.row > td');
+  if (e.target === editor || e.target.closest('a') || (!th && !td)) return;
+  e.preventDefault();
+  if (th) {
+    const c = +th.dataset.c;
+    openPop(e.clientX, e.clientY, () => {
+      menuItem('Filter', () => openFilter(c));
+      menuItem('Rename column', () => editHeader(c));
+      menuItem('Hide column', () => { shown = cols.filter(x => x !== c).map(x => keys[x]); layoutColumns(); render(); });
+      menuItem();
+      menuItem('Insert column left', () => insertColumn(c));
+      menuItem('Insert column right', () => insertColumn(c + 1));
+      menuItem('Delete column', () => deleteColumn(c));
+    });
+    return;
+  }
+  const b = box(), n = b.bottom - b.top + 1, id = view[+td.parentElement.dataset.i];
+  openPop(e.clientX, e.clientY, () => {
+    if (td.dataset.j) menuItem('Edit', () => editSelected());
+    menuItem(expanded.has(id) ? 'Hide all fields' : 'Show all fields', () => toggleRow(id));
+    menuItem();
+    menuItem('Insert row above', () => insertRow(rowNumber(byId.get(view[b.top])) - 2, b.top));
+    menuItem('Insert row below', () => insertRow(rowNumber(byId.get(view[b.bottom])) - 1, b.bottom + 1));
+    if (td.dataset.j) menuItem(n > 1 ? `Delete ${n} rows` : 'Delete row', deleteRows);
+  });
+});
+
+/* ---- keyboard ---- */
+
+grid.addEventListener('keydown', e => {
+  if (e.target !== grid) return;
+  const mod = e.ctrlKey || e.metaKey, k = e.key, far = 1e9;
+  const moves = { ArrowUp: [mod ? -far : -1, 0], ArrowDown: [mod ? far : 1, 0], ArrowLeft: [0, mod ? -far : -1], ArrowRight: [0, mod ? far : 1],
+                  PageUp: [-12, 0], PageDown: [12, 0], Home: [mod ? -far : 0, -far], End: [mod ? far : 0, far] };
+  if (moves[k] && !e.altKey) {
+    const [di, dj] = moves[k];
+    if (e.shiftKey) select(sel.i, sel.j, sel.i2 + di, sel.j2 + dj); else select(sel.i + di, sel.j + dj);
+  }
+  else if (k === 'ArrowDown' && e.altKey) openFilter(cols[sel.j]);
+  else if (k === 'Enter' || k === 'F2') editSelected();
+  else if (k === 'Tab') select(sel.i, sel.j + (e.shiftKey ? -1 : 1));
+  else if (k === 'Delete' || k === 'Backspace') clearCells();
+  else if (k === ' ' && view.length) toggleRow(view[sel.i]);
+  else if (mod && k.toLowerCase() === 'a') select(0, 0, view.length, cols.length, false);
+  else if (k.length === 1 && !mod && !e.altKey) editSelected(k);
+  else return;
+  e.preventDefault();
+});
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  if (k === 'escape') closePop();
+  if (mod && k === 'f') { e.preventDefault(); search.select(); }
+  else if (mod && (k === 'z' || k === 'y') && !e.target.closest('input, textarea')) {
+    e.preventDefault();
+    k === 'y' || e.shiftKey ? redo() : undo();
+  }
+});
+
+// Caught first, so that it also works while editing a cell
+addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); e.stopPropagation(); save(); }
+}, true);
+
+/* ---- clipboard (tab-separated, as Excel and Google Sheets use) ---- */
+
+// Text selected inside an expanded row is copied as usual
+const inGrid = () => document.activeElement === grid && view.length > 0 && getSelection().isCollapsed;
+
+function copy(e) {
+  if (!inGrid()) return;
+  const b = box(), quote = v => /[\t\n"]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  const lines = view.slice(b.top, b.bottom + 1).map(id => cols.slice(b.left, b.right + 1).map(c => quote(byId.get(id)[c])).join('\t'));
+  e.clipboardData.setData('text/plain', lines.join('\n'));
+  e.preventDefault();
+}
+
+function parseTsv(text) {
+  const out = [[]];
+  const re = /(?:"((?:[^"]|"")*)"(?=[\t\n]|$)|([^\t\n]*))(\t|\n|$)/g;
+  text = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  for (let m; (m = re.exec(text)); ) {
+    out[out.length - 1].push(m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2]);
+    if (!m[3]) break;
+    if (m[3] === '\n') out.push([]);
+  }
+  return out;
+}
+
+addEventListener('copy', copy);
+addEventListener('cut', e => { if (inGrid()) { copy(e); clearCells(); } });
+addEventListener('paste', e => {
+  if (document.activeElement !== grid || !cols.length) return;
+  e.preventDefault();
+  const p = parseTsv(e.clipboardData.getData('text/plain')), b = box(), w = Math.max(...p.map(x => x.length));
+  if (p.length === 1 && w === 1 && view.length) { change(() => eachSelected((r, c) => { r[c] = p[0][0]; })); return; }
+  if (b.left + w > cols.length) { showSaved(`Not pasted: ${w} columns do not fit here. Show or insert more columns first.`, true); return; }
+  change(() => p.forEach((line, n) => {
+    let r = byId.get(view[b.top + n]);
+    if (!r) {  // past the last row
+      r = Object.assign(Array(keys.length).fill(''), { id: nextId++ });
+      rows.push(r);
+      view.push(r.id);
+    }
+    line.forEach((v, j) => { r[cols[b.left + j]] = v; });
+  }));
+  select(b.top, b.left, b.top + p.length - 1, b.left + w - 1);
+});
+
+/* ---- export ---- */
+
+function exportCsv() {
+  const quote = v => /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  const csv = [rows[0], ...view.map(id => byId.get(id))].map(r => cols.map(c => quote(r[c])).join(',')).join('\n') + '\n';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = fileName.replace(/\.(csv|xls[xm])\b/i, '') + ' (view).csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ---- start ---- */
+
+// Used by the shell: jump to a row from a chat answer, save, show the chat unsaved changes, and
+// reload after an interface change without losing anything
+window.sheet = {
+  goToRow: n => {
+    finishEdit();
+    const r = rows[n - 1];
+    if (!r || n < 2) { grid.scrollTop = 0; return; }
+    if (!view.includes(r.id)) { view.unshift(r.id); render(); }  // hidden by a filter, so show it at the top for now
+    const i = view.indexOf(r.id);
+    select(i, cols.length - 1, i, 0);
+    sel = { ...sel, j: 0, j2: cols.length - 1 };
+    paintSel();
+  },
+  save,
+  unsavedRows: () => isDirty() ? rows : null,
+  reload: () => {
+    if (busy()) return false;
+    if (!keepDraft()) { showSaved('Save (Ctrl+S) to see the interface change.', true); return false; }
+    reloading = true;
+    location.reload();
+    return true;
+  },
+};
+
+load();
+</script>
+</body>
+</html>

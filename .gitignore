@@ -1,5 +1,13 @@
 __pycache__/
-# Exported project data: names, emails, and notes, so never commit it
+# The data may hold names, emails, and notes, so never commit it
 *.csv
+*.xlsx
+*.xlsm
 sloptable.json
+# Searchable copy of the data, made by serve.py
+.search/
+# Snapshots of the data and interface, made by serve.py
+.backups/
 .playwright-mcp/
+# Customizations
+customizations/

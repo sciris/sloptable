@@ -1,32 +1,66 @@
 # Sloptable
 
-A custom, read-only front end for Airtable, styled after an earlier dashboard. It currently shows an example database as one filterable, sortable table.
+A spreadsheet for a CSV or Excel file, with one Claude chat that answers questions about the data and another that changes the interface itself.
 
 ## Quick start
 
 ```bash
-./update    # rebuild sloptable.json from the newest *.csv in this folder (or pass a path)
-./serve     # browse at http://localhost:8000
+sloptable myfile.csv                     # open a CSV or Excel file, from any folder
+sloptable book.xlsx --sheet Costs        # pick a sheet
+sloptable new.csv --like myfile.csv      # use the interface made for another file
 ```
 
-The chat panel needs `ANTHROPIC_API_KEY` in the environment that runs `./serve`; the table works without it.
+It prints the address to open, usually http://localhost:8000; several files can be open at once. With no file name, it opens the newest CSV or Excel file in the current folder.
 
-## Data source
+To install the command: `ln -s "$PWD/sloptable" ~/.local/bin/`
 
-The Airtable API is not yet enabled for this base, so for now the data comes from a CSV: in the Airtable grid view, open the view menu and choose **Download CSV**, save it here, and run `./update`.
+It needs Python and [Claude Code](https://claude.com/claude-code), plus `openpyxl` for Excel files. The chats run the `claude` command, so they use its login (or `ANTHROPIC_API_KEY`) and count against that account.
 
-A CSV has no schema, so `sloptable.py` infers each field's type from its values (dates, checkboxes, links, attachments, single and multiple selects, text). It writes `sloptable.json` in the shape of the Airtable REST API (fields with Airtable type names, then records), so moving to the API later only means replacing `load_csv()`. Fields that are empty in every record are skipped.
+## Spreadsheet
 
-The CSV and `sloptable.json` hold names, emails, and notes, so both are gitignored. Never commit them.
+**Ctrl+S saves to the file**; nothing is written until then. Unsaved edits survive a page refresh, but not closing the tab. Cells are plain text; there are no formulas.
 
-## Dashboard
+- **Edit** by double-clicking a cell, or selecting it and typing. Columns with recurring values (status, people) offer a list to pick from, and you can type a new one. Alt+Enter adds a line.
+- **Click a row number** (or press Space) to see and edit every field of that row, including the empty ones.
+- **Click a header to sort, or its funnel to filter.** Active filters are listed at the top; click one to clear it. Searching, filtering, and sorting only change what you see, never the file. Edited rows stay put until you next search, filter, or sort.
+- **Right-click** a row or header to insert, delete, rename, or hide.
+- **Copy and paste** works to and from Excel and Google Sheets. Ctrl+Z and Ctrl+Y undo and redo.
+- **Export CSV** saves only the rows and columns shown.
 
-`index.html` is one self-contained file with no build step. It needs a real HTTP server (`./serve`, which runs `serve.py`), because a `file://` page cannot fetch the JSON.
+If another program changes the file, the sheet picks it up. If you also have unsaved edits, it asks which to keep when you save.
 
-- **Filters** for chosen fields (`FILTERS` in `index.html`). Each option shows its count across all records, and `(none)` matches records with no value. A record with several values matches if any of them is picked.
-- **Search** matches every field, including notes.
-- **Columns** picks which fields are shown; the choice is remembered in the browser. **Default** restores `DEFAULT_COLS`.
-- **Sort** by clicking a header. Chosen fields sort in a set order (`ORDER`), dates newest first, and empty values always last.
-- **Click a row** to see every non-empty field at full length, with links made clickable.
-- **Export CSV** saves the visible columns of the matching rows, in the current order.
-- **Chat** (the button at bottom right) answers questions about the whole base. `serve.py` puts every record, notes included (about 110k tokens), into the system prompt, so Claude can count and compare across records rather than look one up; that block is prompt-cached, so follow-up questions are cheap until `./update` changes the data. The browser never sees the API key: it posts the conversation to `/api/chat`, and `serve.py` adds the key and forwards it to Claude. Haiku is the default and Opus is a toggle; use Opus for exact counts. Keep the port private, since the data is sensitive and the proxy spends from your account.
+## Excel files
+
+One sheet is open at a time. Saving only rewrites the cells you changed, so formatting and the other sheets are kept, with these limits:
+
+- **Formulas** are shown but cannot be edited. After a save they appear as the formula itself until Excel opens and saves the file, because only Excel can calculate them. You can type a new formula into an empty cell.
+- **Rows and columns** can only be added at the end if the workbook has formulas or the sheet has merged cells.
+- **Shapes, slicers, sparklines, and comment threads** are lost on saving. The page warns you before you save such a file, and `.backups/` has the original.
+- Old `.xls` files are not supported.
+
+## Chats
+
+- **Ask about the data** sees the whole table, including unsaved edits, and can search it exactly. It cannot change anything. Click a row number in an answer to jump to that row.
+- **Change the interface** changes the spreadsheet page for this file, including its colors and fonts, then refreshes it. **Undo** reverts the last change. If a change breaks the page, the chat shows the error with a **Fix it** button.
+
+The button at top right moves the chats between the right and the bottom. Drag the divider to resize them.
+
+## Customizations
+
+Every file starts with the same page, `default.html`. The first time you change a file's interface, it gets its own copy in `customizations/`, named after its path: `~/data/myfile.csv` uses `customizations/data__myfile_csv.html`. Changes to one file never affect another.
+
+To reuse one, start with `--like myfile.csv`, or tell the interface chat "use the sloptable from myfile.csv with this file". Either way the new file gets its own copy. `--like default` goes back to the original, and Undo works on all of these.
+
+If you move or rename a data file, it goes back to the default; use `--like` with its old name to get its interface back. To change the starting point for all files that have no customization yet, edit `default.html`.
+
+## Files
+
+- `sloptable`, `serve.py`: the command and the server, with the instructions given to each chat
+- `default.html`, `customizations/`: the spreadsheet page, and each file's own version; `customize.py` manages them
+- `index.html`: the page layout and the chats, which the interface chat cannot edit
+- `excel.py`: reads and writes Excel files
+- `.backups/`: a copy of the data from before the first save of each run, and the interface versions used by Undo
+
+## Privacy
+
+The server only listens on this computer. Keep it that way: anyone who can reach it can read and change the data and use your Claude account. CSV and Excel files, backups, and the search copy (`.search/`) are gitignored. Asking about the data sends the file to Claude.

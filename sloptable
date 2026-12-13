@@ -1,0 +1,5 @@
+#!/bin/bash
+#
+# Open a CSV or Excel file as a spreadsheet: sloptable myfile.csv. See sloptable --help.
+
+exec python3 "$(dirname "$(readlink -f "$0")")/serve.py" "$@"
