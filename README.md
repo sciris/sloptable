@@ -64,3 +64,5 @@ If you move or rename a data file, it goes back to the default; use `--like` wit
 ## Privacy
 
 The server only listens on this computer. Keep it that way: anyone who can reach it can read and change the data and use your Claude account. CSV and Excel files, backups, and the search copy (`.search/`) are gitignored. Asking about the data sends the file to Claude.
+
+[*Authorship:* 🧠 5%, 🤖 95%](# "As you can tell by the project name, this is a very vibe-coded project")
