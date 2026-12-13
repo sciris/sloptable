@@ -347,8 +347,13 @@
 // The record's title, shown bold in the first column and searched first
 const PRIMARY = 'Name';
 
+const NONE = '(none)';  // the dropdown bucket for records with no value in a field
+
 // Fields that get a filter dropdown, in order
 const FILTERS = ['Category'];
+
+// Filter values that start unticked (and return to unticked on Reset)
+const DEFAULT_OFF = {};
 
 // Columns shown until the user picks their own, with widths (table-layout is fixed)
 const DEFAULT_COLS = [
@@ -372,8 +377,6 @@ const HUES = ['#3d7ab0', '#5a9152', '#c08a24', '#8a62b0', '#c0504f', '#2f9589', 
 // text than as a wall of tags in cycling colours, except for the fields in ALWAYS_TAG
 const MAX_TAG_CHOICES = 15;
 const ALWAYS_TAG = new Set();
-
-const NONE = '(none)';  // the dropdown bucket for records with no value in a field
 
 let data = {};
 let fields = {};        // name -> field
@@ -417,6 +420,7 @@ function init() {
     const vals = choices(name).filter(c => n[c]);
     if (n[NONE]) vals.push(NONE);
     fillSelect('f-' + slug(name), vals, v => `${v === NONE ? '(none)' : v} (${n[v]})`);
+    setDefault(name);
   }
 
   document.getElementById('cols-slot').outerHTML = ddHtml('f-cols', null, true);
@@ -535,6 +539,13 @@ function setAll(id, on) {
   for (const o of document.getElementById(id).options) o.selected = on;
 }
 
+// A filter's starting state: everything ticked except its DEFAULT_OFF values
+function setDefault(name) {
+  const id = 'f-' + slug(name), off = new Set(DEFAULT_OFF[name] || []);
+  for (const o of document.getElementById(id).options) o.selected = !off.has(o.value);
+  renderDd(id);
+}
+
 function pickAll(id) { setAll(id, true); renderDd(id); changed(id); }
 function pickNone(id) { setAll(id, false); renderDd(id); changed(id); }
 
@@ -552,7 +563,7 @@ function changed(id) {
 
 function resetFilters() {
   document.getElementById('f-q').value = '';
-  for (const name of FILTERS.filter(n => fields[n])) { setAll('f-' + slug(name), true); renderDd('f-' + slug(name)); }
+  for (const name of FILTERS.filter(n => fields[n])) setDefault(name);
   sort = { ...DEFAULT_SORT };
   expanded.clear();
   render();
