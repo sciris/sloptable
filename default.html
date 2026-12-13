@@ -314,13 +314,18 @@ function infer(vals) {
   return vals.some(v => v.length > 200) ? 'multilineText' : 'text';
 }
 
-// Work out column names, types, and choices, after loading or a change to the columns
-function analyze() {
+// Unique names for the columns: a repeated header gets a number
+function columnNames(header) {
   const seen = {};
-  keys = rows[0].map(h => {
+  return header.map(h => {
     const name = h.trim() || 'Untitled', n = seen[name] = (seen[name] || 0) + 1;
     return n > 1 ? `${name} #${n}` : name;
   });
+}
+
+// Work out column names, types, and choices, after loading or a change to the columns
+function analyze() {
+  keys = columnNames(rows[0]);
   types = keys.map((_, c) => infer(rows.slice(1).map(r => r[c].trim()).filter(Boolean)));
   choices = keys.map((k, c) => {
     if (!isSelect(c)) return [];
@@ -510,12 +515,14 @@ function restoreView() {
 let undos = [], redos = [];
 const snapshot = () => ({ state, colIds: colIds.slice(), rows: rows.map(r => Object.assign(r.slice(), { id: r.id })) });
 
+const layout = () => ({ keys, colIds: colIds.slice(), shown: cols.map(c => keys[c]) });
+
 // Run fn, which modifies rows, as one undoable step
 function change(fn) {
   undos.push(snapshot());
   if (undos.length > 100) undos.shift();
   redos = [];
-  const before = keys;
+  const before = layout();
   const was = view;
   view = view.slice();
   fn();
@@ -549,15 +556,18 @@ function restoreLocked() {
   return differ.length > 0;
 }
 
+// before is what layout() returned before the change
 function afterChange(before) {
   square();
-  if (rows[0].length !== before.length || rows[0].some((h, c) => (h.trim() || 'Untitled') !== before[c].replace(/ #\d+$/, ''))) {
+  if (rows[0].length !== before.keys.length || colIds.some((id, c) => id !== before.colIds[c]) ||
+      rows[0].some((h, c) => (h.trim() || 'Untitled') !== before.keys[c].replace(/ #\d+$/, ''))) {
     analyze();
     // Carry a renamed column's settings over to its new name
-    if (keys.length === before.length) {
-      const to = k => before.includes(k) ? keys[before.indexOf(k)] : k;
+    const now = new Map(colIds.map((id, c) => [id, keys[c]]));
+    const to = k => now.get(before.colIds[before.keys.indexOf(k)]) ?? k;
+    if (before.keys.some(k => to(k) !== k)) {
       const rename = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [to(k), v]));
-      if (shown || before.some((k, c) => k !== keys[c])) shown = (shown || cols.map(c => before[c]).concat(Object.keys(DEFAULT_COLS).filter(k => before.includes(k)))).map(to);
+      shown = (shown || before.shown).map(to);
       widths = rename(widths); off = rename(off); sort = { ...sort, key: to(sort.key) };
       layoutColumns();
     }
@@ -571,7 +581,7 @@ function afterChange(before) {
 function timeTravel(from, to) {
   if (!from.length) return;
   to.push(snapshot());
-  const before = keys;
+  const before = layout();
   ({ rows, state, colIds } = from.pop());
   restoreLocked();
   afterChange(before);
@@ -627,6 +637,72 @@ function insertColumn(c) {
 
 function deleteColumn(c) {
   change(() => { for (const r of rows) r.splice(c, 1); colIds.splice(c, 1); if (!rows[0].length) rows = [['']]; });
+}
+
+/* ---- edits from the data chat ---- */
+
+// Identifies which rows and columns there are, to notice if they changed while Claude was working
+const structure = () => rows.map(r => r.id).join() + '|' + colIds.join();
+
+// What the user is looking at, so that "these columns" or "the rows shown" mean something to Claude
+function chatContext() {
+  const b = box(), names = cols.slice(b.left, b.right + 1).map(c => keys[c]).join(', '), out = [];
+  const numbers = ids => {  // such as 2-5, 9
+    const ns = ids.map(id => rowNumber(byId.get(id))).sort((x, y) => x - y), runs = [];
+    for (const n of ns) { const last = runs.at(-1); if (last && last[1] === n - 1) last[1] = n; else runs.push([n, n]); }
+    return runs.map(([x, y]) => x === y ? x : `${x}-${y}`).join(', ');
+  };
+  if (view.length && cols.length) {
+    const all = b.top === 0 && b.bottom === view.length - 1 && view.length > 1;
+    out.push(all ? `Selected: the whole of column(s) ${names}.` : `Selected: column(s) ${names}; row(s) ${numbers(view.slice(b.top, b.bottom + 1))}.`);
+  }
+  if (view.length < rows.length - 1) out.push(`The search or filters show only ${view.length} rows: ${numbers(view)}.`);
+  return out.join(' ');
+}
+
+// Replace the table with the result of Claude's edit, as one undoable step. from gives the old
+// position of each row, or null for a new one. Returns a summary, or an error.
+function applyEdit(result, from, was) {
+  finishEdit();
+  closePop();
+  if (structure() !== was) return { error: 'Rows or columns were added or removed while Claude was working, so the edit was not made. Please ask again.' };
+  const old = rows, oldKeys = keys, oldIds = colIds.slice(), w = Math.max(...result.map(r => r.length));
+  for (const r of result) while (r.length < w) r.push('');
+  if (JSON.stringify(result) === JSON.stringify(old)) return { summary: '' };
+
+  // Match columns by name, or by position if one was renamed
+  const names = columnNames(result[0]), used = new Set();
+  const colFrom = names.map((k, c) => {
+    let i = oldKeys.indexOf(k);
+    if (i < 0 && w === oldKeys.length && !names.includes(oldKeys[c])) i = c;
+    if (i < 0 || used.has(i)) return null;
+    used.add(i);
+    return i;
+  });
+  const ok = change(() => {
+    rows = result.map((r, i) => Object.assign(r, { id: from[i] === null ? nextId++ : old[from[i]].id }));
+    for (const r of rows.slice(1)) if (r.id === old[0].id) r.id = nextId++;
+    rows[0].id = old[0].id;
+    colIds = colFrom.map(i => i === null ? nextId++ : oldIds[i]);
+  });
+  if (!ok) return { error: $('saved').textContent };
+
+  analyze();  // the types of columns may have changed
+  const added = keys.filter((_, c) => colFrom[c] === null);
+  if (added.length) {
+    shown = [...cols.map(c => keys[c]), ...added];
+    layoutColumns();
+  }
+  render();
+  if (added.length) select(sel.i, cols.indexOf(keys.indexOf(added[0])));
+
+  const kept = from.filter(i => i !== null), cells = from.reduce((n, i, r) => i === null ? n :
+    n + colFrom.filter((j, c) => j !== null && old[i][j] !== result[r][c]).length, 0);
+  const n = (verb, count, what) => count ? [`${verb} ${count.toLocaleString()} ${what}${count === 1 ? '' : 's'}`] : [];
+  const parts = [...n('changed', cells, 'cell'), ...n('added', result.length - kept.length, 'row'), ...n('removed', old.length - kept.length, 'row'),
+                 ...n('added', added.length, 'column'), ...n('removed', oldKeys.length - used.size, 'column'),
+                 ...(kept.some((i, r) => r && i < kept[r - 1]) ? ['reordered the rows'] : [])];
+  return { summary: parts.join(', ') || 'reordered the columns', state };
 }
 
 /* ---- view: search, filter, sort ---- */
@@ -820,6 +896,12 @@ function select(i, j, i2 = i, j2 = j, scroll = true) {
   }
 }
 
+// Select a whole column, or everything from the selected column to it
+function selectColumn(c, extend) {
+  const j = cols.indexOf(c);
+  select(0, extend ? sel.j : j, view.length - 1, j, false);
+}
+
 // Scroll just enough to show an element, allowing for the header
 function reveal(el) {
   if (!el) return;
@@ -842,7 +924,10 @@ grid.addEventListener('mousedown', e => {
     e.preventDefault();
     openFilter(+at.closest('th').dataset.c);
     return;
-  } else if (e.button === 0 && at.closest('th[data-c]')) sortBy(+at.closest('th').dataset.c);
+  } else if (e.button === 0 && at.closest('th[data-c]')) {
+    const c = +at.closest('th').dataset.c;
+    if (e.shiftKey || e.ctrlKey || e.metaKey) selectColumn(c, e.shiftKey); else sortBy(c);
+  }
   else if (e.button === 0 && at.closest('td.num')) toggleRow(view[+at.closest('tr').dataset.i]);
   else if (at.closest('.more')) {
     const id = +at.closest('tr').dataset.id;
@@ -1083,6 +1168,7 @@ grid.addEventListener('contextmenu', e => {
   if (th) {
     const c = +th.dataset.c;
     openPop(e.clientX, e.clientY, () => {
+      menuItem('Select column', () => selectColumn(c));
       menuItem('Filter', () => openFilter(c));
       menuItem('Rename column', () => editHeader(c));
       menuItem('Hide column', () => { shown = cols.filter(x => x !== c).map(x => keys[x]); layoutColumns(); render(); });
@@ -1200,7 +1286,7 @@ function exportCsv() {
 
 /* ---- start ---- */
 
-// Used by the shell: jump to a row from a chat answer, save, show the chat unsaved changes, and
+// Used by the shell: jump to a row from a chat answer, save, show the chat unsaved changes, make its edits, and
 // reload after an interface change without losing anything
 window.sheet = {
   goToRow: n => {
@@ -1215,6 +1301,9 @@ window.sheet = {
   },
   save,
   unsavedRows: () => isDirty() ? rows : null,
+  chatContext, structure, applyEdit,
+  rows: () => rows,
+  undoEdit: s => { if (s === state) undo(); return s !== state; },  // false if there are later changes
   reload: () => {
     if (busy()) return false;
     if (!keepDraft()) { showSaved('Save (Ctrl+S) to see the interface change.', true); return false; }

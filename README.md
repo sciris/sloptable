@@ -1,6 +1,6 @@
 # Sloptable
 
-A spreadsheet for a CSV or Excel file, with one Claude chat that answers questions about the data and another that changes the interface itself.
+A spreadsheet for a CSV or Excel file, with one Claude chat that answers questions about the data or edits it, and another that changes the interface itself.
 
 ## Quick start
 
@@ -23,6 +23,7 @@ It needs Python and [Claude Code](https://claude.com/claude-code), plus `openpyx
 - **Edit** by double-clicking a cell, or selecting it and typing. Columns with recurring values (status, people) offer a list to pick from, and you can type a new one. Alt+Enter adds a line.
 - **Click a row number** (or press Space) to see and edit every field of that row, including the empty ones.
 - **Click a header to sort, or its funnel to filter.** Active filters are listed at the top; click one to clear it. Searching, filtering, and sorting only change what you see, never the file. Edited rows stay put until you next search, filter, or sort.
+- **Ctrl+click a header** to select the whole column, and Shift+click another to extend the selection.
 - **Right-click** a row or header to insert, delete, rename, or hide.
 - **Copy and paste** works to and from Excel and Google Sheets. Ctrl+Z and Ctrl+Y undo and redo.
 - **Export CSV** saves only the rows and columns shown.
@@ -40,8 +41,10 @@ One sheet is open at a time. Saving only rewrites the cells you changed, so form
 
 ## Chats
 
-- **Ask about the data** sees the whole table, including unsaved edits, and can search it exactly. It cannot change anything. Click a row number in an answer to jump to that row.
+- **Query or edit the data** sees the whole table, including unsaved edits, and can search it exactly. Click a row number in an answer to jump to that row. Ask for an edit, such as "combine these two columns" or "put the dates in YYYY-MM-DD format", and the table changes at once. Undo it in the chat or with Ctrl+Z, or save it with Ctrl+S. The chat knows what you have selected and which rows are shown.
 - **Change the interface** changes the spreadsheet page for this file, including its colors and fonts, then refreshes it. **Undo** reverts the last change. If a change breaks the page, the chat shows the error with a **Fix it** button.
+
+**Show thinking**, under a reply, opens a window with Claude's thinking, searches, and edits, live while it works. Claude only provides a summary of its thinking, not the raw text.
 
 The button at top right moves the chats between the right and the bottom. Drag the divider to resize them.
 
@@ -51,7 +54,7 @@ Every file starts with the same page, `default.html`. The first time you change 
 
 To reuse one, start with `--like myfile.csv`, or tell the interface chat "use the sloptable from myfile.csv with this file". Either way the new file gets its own copy. `--like default` goes back to the original, and Undo works on all of these.
 
-If you move or rename a data file, it goes back to the default; use `--like` with its old name to get its interface back. To change the starting point for all files that have no customization yet, edit `default.html`.
+If you move or rename a data file, it goes back to the default; use `--like` with its old name to get its interface back. To change the starting point for all files that have no customization yet, edit `default.html`; files that already have their own copy do not get the change.
 
 ## Files
 
@@ -63,6 +66,6 @@ If you move or rename a data file, it goes back to the default; use `--like` wit
 
 ## Privacy
 
-The server only listens on this computer. Keep it that way: anyone who can reach it can read and change the data and use your Claude account. CSV and Excel files, backups, and the search copy (`.search/`) are gitignored. Asking about the data sends the file to Claude.
+The server only listens on this computer. Keep it that way: anyone who can reach it can read and change the data and use your Claude account. CSV and Excel files, backups, and the search copy (`.search/`) are gitignored. Using the data chat sends the file to Claude. Its edits are JavaScript that runs in your browser in a sandbox, with no access to your files or the network.
 
 [*Authorship:* 🧠 5%, 🤖 95%](# "As you can tell by the project name, this is a very vibe-coded project")

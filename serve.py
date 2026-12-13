@@ -13,7 +13,8 @@ Run this with the sloptable command. The pieces:
 Both chats run headless Claude Code (`claude -p`), so they use whatever login or
 ANTHROPIC_API_KEY the claude command already uses. The data chat gets the whole file in its
 system prompt, plus a text copy it can search, since a search finds every match and reading
-does not. The interface chat can read all the customizations, but only edit the open file's.
+does not. To edit the data, it writes JavaScript that the browser runs in a sandbox on the
+table it is showing; the file only changes when the user saves. The interface chat can read all the customizations, but only edit the open file's.
 
 The server only listens on localhost. Anyone who can reach it can read and change the data.
 """
@@ -41,7 +42,7 @@ EXCEL_TYPES = ('.xlsx', '.xlsm')
 TYPES = ('.csv',) + EXCEL_TYPES
 MODELS = ('haiku', 'opus')  # aliases the claude command resolves to the latest of each
 
-DATA_PROMPT = """You answer questions about a spreadsheet, %(name)s. The complete file follows, so you can count, compare, and say when nothing matches.
+DATA_PROMPT = """You answer questions about a spreadsheet, %(name)s, and edit it when asked. The complete file follows, so you can count, compare, and say when nothing matches.
 
 - Ground every claim in the rows. If nothing matches, say so plainly.
 - For any question about which or how many rows mention, contain, or equal something, search with Grep instead of relying on reading. rows.txt holds the same data, one line per cell, as "Row 12 | Column: value" (a long cell spans several lines with the same prefix, so count distinct rows, not lines). Search in content mode with no limit on results, and include obvious synonyms and spellings. Then use your judgment to drop false matches.
@@ -49,7 +50,19 @@ DATA_PROMPT = """You answer questions about a spreadsheet, %(name)s. The complet
 - Row 1 is the header. A row lists only its non-empty cells.
 - Whenever you mention a row, link its number, as [12](#row-12); the user can click it to jump there. Name the row too, using its most descriptive column.
 - Be brief. Answers are shown as Markdown in a narrow panel: short paragraphs, bullets, small tables.
-- You cannot change the data; the user edits cells in the spreadsheet.
+- Messages may start with a note in [square brackets] from the app, not typed by the user: what is selected in the table, which rows are shown, and what became of your last edit. "These columns" or "this row" means the selection. A single selected cell often means nothing.
+
+To edit the data, write a file called edit.js, with the body of a JavaScript function that changes the table. The app runs it once, after your reply, on the table as it is now; you cannot run it yourself. The user sees the result at once, can undo it, and decides whether to save.
+
+- It gets one variable, rows: an array of arrays of strings, where rows[0] is the header and rows[n - 1] is row n. Change the row arrays in place, and add or remove rows with splice, or return rows.filter(...); avoid copying rows, because the app tracks each one. There is no access to anything else, such as the network or files.
+- Find columns by name: const c = rows[0].indexOf('Name'). Throw an error if a column is missing.
+- Handle every form the values take, including empty cells. Keep values that you cannot interpret as they are, and say so.
+- For edits that need judgment, such as sorting rows into categories, decide each value yourself and write them out by row number, rather than relying on crude keyword rules.
+- Change only what was asked, in every row, unless the user means just the selected or shown ones. Rows hidden by a filter count too, so mention it if that could surprise the user.
+- Combining columns puts the result in place of the first one and removes the others, skipping empty values and not repeating equal ones, unless asked otherwise. Pick a sensible name and separator.
+- The table below is always the current one, including your earlier edits, so row numbers and values in earlier messages may no longer match it. That is expected; do not comment on it.
+- Only edit when asked to. If the request is truly ambiguous, ask first; otherwise choose the obvious reading.
+- Reply in a sentence or two saying what the edit does and any choices you made. Do not show the code, give counts you have not checked, or say that it is saved; the app reports what changed.
 
 %(rows)s"""
 
@@ -165,18 +178,37 @@ def write_search_file(rows):
 
 # ---- chats ----
 
-def run_claude(pane, model, message, session, rows=None):
-    """Run one chat turn, yielding events for the browser: session, status, text, error.
+def tool_events(content):
+    """The tool calls and their results in a message, for the thinking window."""
+    for block in content if isinstance(content, list) else []:
+        if block['type'] == 'tool_use':
+            yield {'tool': block['name'], 'input': block['input']}
+        elif block['type'] == 'tool_result':
+            out = block.get('content') or ''
+            if not isinstance(out, str):
+                out = '\n'.join(x.get('text', '') for x in out)
+            yield {'result': out if len(out) < 20000 else out[:20000] + '\n… (cut short)'}
 
-    rows is the table as shown in the browser, if it has unsaved changes.
+
+def run_claude(pane, model, message, session, rows=None, context=''):
+    """Run one chat turn, yielding events for the browser: session, status, text, edit, error,
+    and think, tool, and result for the thinking window.
+
+    rows is the table as shown in the browser, if it has unsaved changes; context is a note
+    from the app about what the user has selected.
     """
     rows = rows or read_rows()
     name = data_name()
     if pane == 'data':
         prompt = DATA_PROMPT % {'name': name, 'rows': rows_as_text(rows)}
-        opts = ['--tools', 'Grep']
+        opts = ['--tools', 'Grep,Read,Write,Edit', '--permission-mode', 'dontAsk', '--allowedTools', 'Grep', 'Read', 'Edit(./edit.js)']
         cwd = search_folder()
         write_search_file(rows)
+        edit = os.path.join(cwd, 'edit.js')
+        if os.path.exists(edit):
+            os.remove(edit)
+        if context:
+            message = '[%s]\n\n%s' % (context, message)
     else:
         prompt = UI_PROMPT % {'name': name, 'page': page.name, 'others': ', '.join(n for n in names() if n != page.name) or 'none yet', 'n': len(rows), 'cols': ', '.join(rows[0]) if rows else 'none'}
         edits = ['Edit(./%s.%s)' % (page.name, ext) for ext in ('html', 'use')]  # covers writing too
@@ -190,7 +222,8 @@ def run_claude(pane, model, message, session, rows=None):
         # Restricted and safe modes confine the file tools to cwd and skip personal settings
         cmd = ['claude', '-p', '--restricted', '--safe-mode', '--strict-mcp-config', '--disable-slash-commands',
                '--model', model, '--system-prompt-file', f.name, '--system-prompt-snapshot', 'off',
-               '--output-format', 'stream-json', '--verbose', '--include-partial-messages', *opts]
+               '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+               '--settings', '{"showThinkingSummaries": true}', *opts]
         if session:
             cmd += ['--resume', session]
         try:
@@ -220,16 +253,25 @@ def run_claude(pane, model, message, session, rows=None):
                     block = e.get('content_block') or {}
                     if e['type'] == 'content_block_delta' and e['delta']['type'] == 'text_delta':
                         yield {'text': e['delta']['text']}
+                    elif e['type'] == 'content_block_delta' and e['delta'].get('thinking'):
+                        yield {'think': e['delta']['thinking']}
+                    elif block.get('type') == 'thinking':
+                        yield {'think': '\n\n'}
                     elif block.get('type') == 'text':
                         yield {'text': '\n\n'}  # separates text before and after a tool call
                     elif block.get('type') == 'tool_use':
-                        yield {'status': 'searching…' if pane == 'data' else 'reading…' if block['name'] in ('Read', 'Grep') else 'editing…'}
+                        yield {'status': 'editing…' if block['name'] in ('Write', 'Edit') else 'searching…' if pane == 'data' else 'reading…'}
+                elif kind in ('assistant', 'user'):
+                    yield from tool_events(ev['message']['content'])
                 elif kind == 'result':
                     finished = True
                     yield {'session': ev.get('session_id')}
                     if ev.get('is_error'):
                         yield {'error': ev.get('result') or '; '.join(ev.get('errors') or []) or 'Claude stopped with an error.'}
             proc.wait()
+            if pane == 'data' and finished and os.path.exists(edit):
+                with open(edit, encoding='utf-8') as f:
+                    yield {'edit': f.read()}
             if not finished:
                 yield {'error': ''.join(other).strip() or 'Claude stopped without answering.'}
         finally:
@@ -313,9 +355,10 @@ class Handler(BaseHTTPRequestHandler):
                         'lockedText': [saved['rows'][r][c] for r, c in saved['locked']]})
 
     def chat(self, body):
-        pane, model, message, session, rows = (body.get(k) for k in ('pane', 'model', 'message', 'session', 'rows'))
+        pane, model, message, session, rows, context = (
+            body.get(k) for k in ('pane', 'model', 'message', 'session', 'rows', 'context'))
         if (pane not in ('data', 'ui') or model not in MODELS or not message or not isinstance(message, str)
-                or (rows is not None and not valid_rows(rows))
+                or (rows is not None and not valid_rows(rows)) or not isinstance(context or '', str)
                 or (session and not re.fullmatch(r'[0-9a-f-]{36}', str(session)))):
             self.reply({'error': 'Bad chat request.'}, code=400)
             return
@@ -324,7 +367,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/x-ndjson')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
-        events = ui_turn(model, message, session) if pane == 'ui' else run_claude(pane, model, message, session, rows)
+        events = ui_turn(model, message, session) if pane == 'ui' else run_claude(pane, model, message, session, rows, context)
         connected = True
         for ev in events:
             try:
