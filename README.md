@@ -46,6 +46,8 @@ One sheet is open at a time. Saving only rewrites the cells you changed, so form
   It can read, but not change, other files in the same folder and its subfolders, except hidden ones: "add a budget column from costs.csv" or "how does this differ from last month's file?". It can only use Excel files for edits like the first. It can also search the web.
 - **Change the interface** changes the spreadsheet page for this file, including its colors and fonts, then refreshes it. **Undo** reverts the last change. If a change breaks the page, the chat shows the error with a **Fix it** button.
 
+While Claude is working, **Stop** (or Esc) ends the answer, and anything you send waits in a queue until it is done. Stopping an interface change puts the page back as it was.
+
 **Show thinking**, under a reply, opens a window with Claude's thinking, searches, and edits, live while it works. Claude only provides a summary of its thinking, not the raw text.
 
 A file opens with its last chat still showing. **Clear** starts a new one, and **History** lists the earlier ones, which you can reopen and carry on.

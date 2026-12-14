@@ -37,7 +37,7 @@ class Chat:
             return [json.loads(line) for line in f]
 
     def session(self):
-        return next((ev['session'] for ev in reversed(self.events()) if ev.get('session')), None)
+        return next((ev.get('session') or ev['began'] for ev in reversed(self.events()) if ev.get('session') or ev.get('began')), None)
 
     def transcript(self):
         """The chat as text, without Claude's steps; only the end of it if it is very long."""

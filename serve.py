@@ -91,6 +91,7 @@ UI_PROMPT = """You modify a small spreadsheet web app at the user's request. The
 - This version of the page is only used for %(name)s, so it is fine to tailor it to that file's columns and values.
 - Colors and fonts are the variables in <style id="theme">. The chat panels next to the spreadsheet use them too.
 - Never change the data as a side effect of an interface change. Questions about the data, edits to it, and saving it to another file belong in the other chat, "Query or edit the data"; say so if asked for one.
+- Messages may start with a note in [square brackets] from the app, not typed by the user, such as that your last change was undone.
 - You cannot run the page, so reread your edits carefully. If the page reports an error, the user can send it to you.
 - Reply in one or two plain sentences saying what changed and how to use it. No code.
 
@@ -258,12 +259,12 @@ def tool_events(content):
             yield {'result': out if len(out) < 20000 else out[:20000] + '\n… (cut short)'}
 
 
-def run_claude(f, pane, model, message, session, rows=None, context=''):
-    """Run one chat turn, yielding events for the browser: session, status, text, edit, error,
-    and think, tool, and result for the thinking window.
+def run_claude(f, pane, model, message, session, run, rows=None, context=''):
+    """Run one chat turn, yielding events for the browser: began, session, status, text, edit, error,
+    stopped, and think, tool, and result for the thinking window.
 
     rows is the table as shown in the browser, if it has unsaved changes; context is a note
-    from the app about what the user has selected.
+    from the app about what the user has selected. run is how stop() gets at this turn.
     """
     rows = rows or f.read()['rows']
     name, page = f.name, f.page
@@ -280,13 +281,14 @@ def run_claude(f, pane, model, message, session, rows=None, context=''):
         edit = os.path.join(cwd, 'edit.js')
         if os.path.exists(edit):
             os.remove(edit)
-        if context:
-            message = '[%s]\n\n%s' % (context, message)
     else:
         prompt = UI_PROMPT % {'name': name, 'page': page.name, 'others': ', '.join(n for n in names() if n != page.name) or 'none yet', 'n': len(rows), 'cols': ', '.join(rows[0]) if rows else 'none'}
         edits = ['Edit(./%s.%s)' % (page.name, ext) for ext in ('html', 'use')]  # covers writing too
         opts = ['--tools', 'Read,Edit,Write,Grep', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Grep', *edits]
         cwd = FOLDER
+
+    if context:
+        message = '[%s]\n\n%s' % (context, message)
 
     # The prompt goes in a file because it is far over the size limit for an argument
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.txt') as prompt_file:
@@ -305,6 +307,9 @@ def run_claude(f, pane, model, message, session, rows=None, context=''):
         except FileNotFoundError:
             yield {'error': 'The claude command was not found. Install Claude Code, then restart sloptable.'}
             return
+        run['proc'] = proc
+        if run['stopped']:  # before it had started
+            proc.terminate()
         try:
             proc.stdin.write(message)
             proc.stdin.close()
@@ -316,6 +321,8 @@ def run_claude(f, pane, model, message, session, rows=None, context=''):
                     other.append(line)  # plain text here is a startup error
                     continue
                 kind = ev.get('type')
+                if kind == 'system' and ev.get('subtype') == 'init':
+                    yield {'began': ev['session_id']}  # enough to carry on from if this is stopped
                 if pane == 'ui' and kind in ('user', 'result'):  # a tool has just run
                     try:
                         page.take_request()
@@ -342,10 +349,12 @@ def run_claude(f, pane, model, message, session, rows=None, context=''):
                     if ev.get('is_error'):
                         yield {'error': ev.get('result') or '; '.join(ev.get('errors') or []) or 'Claude stopped with an error.'}
             proc.wait()
-            if pane == 'data' and finished and os.path.exists(edit):
+            if pane == 'data' and finished and not run['stopped'] and os.path.exists(edit):
                 with open(edit, encoding='utf-8') as code:
                     yield {'edit': code.read()}
-            if not finished:
+            if run['stopped']:
+                yield {'stopped': True}
+            elif not finished:
                 yield {'error': ''.join(other).strip() or 'Claude stopped without answering.'}
         finally:
             if proc.poll() is None:
@@ -353,23 +362,41 @@ def run_claude(f, pane, model, message, session, rows=None, context=''):
             proc.wait()
 
 
-def ui_turn(f, *args):
-    """An interface turn, on this file's own copy of the page, with a snapshot kept for undo."""
+def ui_turn(f, model, message, session, run, context):
+    """An interface turn, on this file's own copy of the page, with a snapshot kept for undo.
+
+    If it is stopped, the page goes back to how it was, as it could be half changed.
+    """
     with f.page.lock:
         before = f.page.begin()
         try:
-            yield from run_claude(f, 'ui', *args)
+            yield from run_claude(f, 'ui', model, message, session, run, context=context)
         finally:
+            if run['stopped']:
+                f.page.restore(before)
             f.page.finish(before)
+
+
+runs = {}  # the turn in progress in each chat, by chat id: its process, and whether it was stopped
+
+
+def stop(chat_id):
+    run = runs.get(chat_id)
+    if run:
+        run['stopped'] = True
+        if run['proc']:
+            run['proc'].terminate()
+    return bool(run)
 
 
 def converse(f, pane, chat, model, message, auto, rows, context):
     """Carry on a chat, keeping a record of it. Yields the events of run_claude()."""
     session, earlier = chat.session(), chat.transcript()
+    run = runs[chat.id] = {'proc': None, 'stopped': False}
     chat.add({'user': message, 'auto': True} if auto else {'user': message})
 
     def turn(message, session):
-        return ui_turn(f, model, message, session) if pane == 'ui' else run_claude(f, pane, model, message, session, rows, context)
+        return ui_turn(f, model, message, session, run, context) if pane == 'ui' else run_claude(f, pane, model, message, session, run, rows, context)
 
     def events():
         yield {'chat': chat.id}
@@ -379,7 +406,11 @@ def converse(f, pane, chat, model, message, auto, rows, context):
                 return
             yield ev
 
-    yield from chat.record(events())
+    try:
+        yield from chat.record(events())
+    finally:
+        if runs.get(chat.id) is run:
+            del runs[chat.id]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -456,7 +487,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.reply({'error': 'Could not parse the request.'}, code=400)
             return
-        actions = {'/api/data': self.save, '/api/chat': self.chat, '/api/note': self.note, '/api/undo': self.undo, '/api/open': self.open, '/api/export': self.export}
+        actions = {'/api/data': self.save, '/api/chat': self.chat, '/api/note': self.note, '/api/stop': self.stop, '/api/undo': self.undo, '/api/open': self.open, '/api/export': self.export}
         action = actions.get(urlsplit(self.path).path)
         if not action:
             self.send_error(404)
@@ -475,6 +506,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({'ok': True})
         except (KeyError, ValueError) as e:
             self.reply({'error': str(e)}, code=400)
+
+    def stop(self, f, body):
+        self.reply({'ok': stop(body.get('chat'))})
 
     def undo(self, f, body):
         with f.page.lock:

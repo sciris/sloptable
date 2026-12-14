@@ -76,6 +76,7 @@
     background: var(--surface); resize: none; }
   .chat textarea:focus { outline: none; border-color: var(--accent); }
   .chat form button { height: 32px; padding: 0 14px; border: none; border-radius: 4px; background: var(--btn-bg); color: var(--btn-fg); }
+  .chat form .stop { border: 1px solid var(--rule-2); background: none; color: var(--ink); }
   .chat form button:disabled { background: var(--sunk); color: var(--faint); cursor: default; }
 
   .msg { font-size: 14px; line-height: 1.5; max-width: 88%; padding: 8px 13px; border-radius: 6px; overflow-wrap: break-word; }
@@ -135,6 +136,9 @@
   #trace .tool { margin-bottom: 4px; font-weight: 600; }
   #trace .tool span { font-weight: 400; color: var(--muted); }
   #trace pre { max-height: 320px; margin: 0 0 14px; padding: 8px 10px; overflow: auto; border-radius: 4px; background: var(--sunk); font: 12px/1.5 var(--mono); white-space: pre-wrap; }
+  .queue div { display: flex; gap: 8px; margin: 4px 10px 0; padding: 3px 10px; border: 1px dashed var(--rule-2); border-radius: 4px; color: var(--muted); font-size: 13px; }
+  .queue span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .queue button { border: none; background: none; color: var(--muted); }
   .msg.edit { align-self: flex-start; padding: 2px 0 2px 10px; border-left: 2px solid var(--accent); border-radius: 0; color: var(--muted); font-size: 13px; }
   .msg.edit button { border: none; background: none; color: var(--accent); }
   .msg.edit button:hover { text-decoration: underline; }
@@ -329,7 +333,7 @@ async function showHistory(chat) {
 
 class Chat {
   constructor(pane, title, examples) {
-    Object.assign(this, { pane, title, id: null, busy: false, note: '' });
+    Object.assign(this, { pane, title, id: null, busy: false, stopping: false, note: '', queue: [] });
     this.model = localStorage.getItem('chosen model ' + pane) || 'opus';
     this.el = document.createElement('section');
     this.el.className = 'chat';
@@ -344,7 +348,8 @@ class Chat {
         </div>
       </div>
       <div class="chat-log"></div>
-      <form><textarea aria-label="${title}"></textarea><button>Send</button></form>`;
+      <div class="queue"></div>
+      <form><textarea aria-label="${title}"></textarea><button type="button" class="stop hidden" title="Stop this answer (Esc)">Stop</button><button class="go">Send</button></form>`;
     document.getElementById('chats').append(this.el);
     this.log = this.el.querySelector('.chat-log');
     this.input = this.el.querySelector('textarea');
@@ -353,8 +358,13 @@ class Chat {
     this.setModel(this.model);
     this.reopen();
 
-    this.el.querySelector('form').onsubmit = e => { e.preventDefault(); this.send(); };
-    this.input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(); } };
+    this.el.querySelector('form').onsubmit = e => { e.preventDefault(); this.submit(); };
+    this.input.onkeydown = e => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.submit(); }
+      if (e.key === 'Escape') this.stop();
+    };
+    this.el.querySelector('.stop').onclick = () => this.stop();
+    this.el.querySelector('.queue').onclick = e => { if (e.target.dataset.i) { this.queue.splice(e.target.dataset.i, 1); this.showQueue(); } };
     this.input.oninput = () => this.fit();
     this.el.querySelector('.clear').onclick = () => { if (!this.busy) { this.clear(); this.remember(''); } };
     this.el.querySelector('.past').onclick = () => { if (!this.busy) showHistory(this); };
@@ -368,6 +378,37 @@ class Chat {
   fit() {
     this.input.style.height = '32px';
     this.input.style.height = Math.min(this.input.scrollHeight + 2, 120) + 'px';
+  }
+
+  submit() {
+    const text = this.input.value.trim();
+    this.input.value = '';
+    this.fit();
+    this.send(text);
+  }
+
+  // Messages sent while Claude is working wait their turn
+  showQueue() {
+    this.el.querySelector('.queue').innerHTML = this.queue.map((text, i) =>
+      `<div title="Waiting to be sent"><span>${esc(text)}</span><button data-i="${i}" aria-label="Remove">&times;</button></div>`).join('');
+  }
+
+  next() {
+    if (this.busy || !this.queue.length) return;
+    const text = this.queue.shift();
+    this.showQueue();
+    this.send(text);
+  }
+
+  setBusy(on) {
+    this.busy = on;
+    this.el.querySelector('.stop').classList.toggle('hidden', !on);
+  }
+
+  stop() {
+    if (!this.busy || this.stopping) return;
+    this.stopping = true;
+    if (this.id) post('/api/stop', { chat: this.id });  // otherwise, send() does it once the chat has an id
   }
 
   setModel(m) {
@@ -408,14 +449,19 @@ class Chat {
           end();
           this.bubble(ev.error ? 'err' : ev.look, esc(ev.error || ev.note));
           if (ev.note) notes.push(ev.note);
+        } else if (ev.stopped) {
+          end();
+          this.bubble('edit', 'Stopped.');
+          notes.push('The user stopped your answer.');
         } else turn?.add(ev);
-        if (ev.session || ev.error) finished = true;  // these come last
+        if (ev.session || ev.error || ev.stopped) finished = true;  // these come last
       }
       end();
       if (!finished) this.bubble('err', 'The page was closed before this answer finished.');
       if (notes.length) this.note = `After your last reply, the app reported: ${notes.join(' ')}`;
     }
     this.busy = false;
+    this.next();
   }
 
   // Say what the app did, and add it to the record of the chat. more is HTML that is only shown now.
@@ -469,22 +515,18 @@ class Chat {
   }
 
   // Claude is also sent what the user has selected, and what became of its last edit
-  async send(text = this.input.value.trim(), retrying = false) {
-    if (!text || this.busy) return;
-    this.busy = true;
-    const button = this.el.querySelector('form button');
-    button.disabled = true;
+  async send(text, retrying = false) {
+    if (!text) return;
+    if (this.busy) { this.queue.push(text); this.showQueue(); return; }
+    this.setBusy(true);
+    this.stopping = false;
     const sheet = this.pane === 'data' ? frame.contentWindow.sheet : null;
     const context = [this.note, sheet?.chatContext?.()].filter(Boolean).join(' ');
     const structure = sheet?.structure?.();
     this.note = '';
-    if (!retrying) {
-      this.input.value = '';
-      this.fit();
-      this.bubble('user', esc(text));
-    }
+    if (!retrying) this.bubble('user', esc(text));
     const turn = this.turn();
-    let error = '', edit = '';
+    let error = '', edit = '', stopped = false;
     try {
       const r = await fetch('/api/chat' + query, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ pane: this.pane, model: this.model, message: text, auto: retrying, chat: this.id, context,
@@ -499,19 +541,37 @@ class Chat {
         const lines = (buf + value).split('\n');
         buf = lines.pop();
         for (const ev of lines.map(x => JSON.parse(x))) {
-          if (ev.chat) { this.id = ev.chat; this.remember(ev.chat); }
+          if (ev.chat) {
+            if (!this.id && this.stopping) post('/api/stop', { chat: ev.chat });
+            this.id = ev.chat;
+            this.remember(ev.chat);
+          }
+          if (ev.stopped) stopped = true;
           if (ev.error) error = ev.error;
           if (ev.edit) edit = ev.edit;
           turn.add(ev);
         }
       }
     } catch (e) { error = e.message; }
-    if (!turn.end() && !error && !edit) error = 'Claude returned an empty answer.';
+    if (!turn.end() && !error && !edit && !stopped) error = 'Claude returned an empty answer.';
     if (error) this.bubble('err', esc(error));
+    if (stopped) {
+      this.bubble('edit', this.pane === 'ui' ? 'Stopped. The interface is as it was.' : 'Stopped.');
+      this.note = 'The user stopped your last answer' + (this.pane === 'ui' ? ', so the page was put back to how it was before it.' : ', so any edit in it was not made.');
+    }
     const failed = edit && !error ? await this.applyEdit(edit, structure) : '';
-    this.busy = button.disabled = false;
-    check();
+    this.setBusy(false);
     if (failed && !retrying) this.send(`The edit failed with this error, and nothing was changed: ${failed}\nPlease fix it.`, true);
+    else if (error && this.queue.length) {  // sending the rest would probably fail too, so hand it back
+      this.input.value = [...this.queue, this.input.value].filter(Boolean).join('\n');
+      this.queue = [];
+      this.showQueue();
+      this.fit();
+      check();
+    } else {
+      await check();  // show an interface change before starting on the next message
+      this.next();
+    }
   }
 
   // Make an edit Claude wrote. Returns the error if its code failed, so that it can try again.
@@ -648,6 +708,7 @@ undoButton.onclick = async () => {
   if (uiChat.busy) return;
   await post('/api/undo', {});
   uiChat.report('edit', 'Undid the last interface change.');
+  uiChat.note = 'The user undid the last interface change.';
   check();
 };
 
