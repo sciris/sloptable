@@ -1,4 +1,5 @@
 __pycache__/
+.pytest_cache/
 # The data may hold names, emails, and notes, so never commit it
 *.csv
 *.xlsx

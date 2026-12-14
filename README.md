@@ -5,6 +5,15 @@ A spreadsheet for a CSV or Excel file, with one Claude chat that answers questio
 ## Quick start
 
 ```bash
+git clone https://github.com/sciris/sloptable
+cd sloptable
+pip install -r requirements.txt
+./install                                # adds the sloptable command to ~/.local/bin
+```
+
+Then:
+
+```bash
 sloptable myfile.csv                     # open a CSV or Excel file, from any folder
 sloptable book.xlsx --sheet Costs        # pick a sheet
 sloptable new.csv --like myfile.csv      # use the interface made for another file
@@ -12,9 +21,7 @@ sloptable new.csv --like myfile.csv      # use the interface made for another fi
 
 It prints the address to open, which ends in the file's full path, such as http://localhost:8000/home/me/myfile.csv. **Open…** at the top switches to another file, or Ctrl+click one there to open it in a new tab. You can also put another path in the address. With no file name, it opens the newest CSV or Excel file in the current folder.
 
-To install the command: `ln -s "$PWD/sloptable" ~/.local/bin/`
-
-It needs Python and [Claude Code](https://claude.com/claude-code), plus `openpyxl` for Excel files. The chats run the `claude` command, so they use its login (or `ANTHROPIC_API_KEY`) and count against that account.
+It needs Linux or macOS, Python 3.10 or later, and [Claude Code](https://claude.com/claude-code), plus `openpyxl` for Excel files. The chats run the `claude` command, so they use its login (or `ANTHROPIC_API_KEY`) and count against that account.
 
 ## Spreadsheet
 
@@ -71,8 +78,18 @@ If you move or rename a data file, it goes back to the default; use `--like` wit
 - `.chats/`: the chats about each file, kept by `chats.py`; delete any you do not want. Claude Code also keeps its own copies, in `~/.claude/projects/`.
 - `.backups/`: a copy of the data from before the first save of each run, and the interface versions used by Undo
 
+## Development
+
+There is no build step: edit a file, then restart `sloptable` or refresh the page. Run the tests with `pytest tests`; they use a stand-in for Claude, so they are free and need no login. They do not cover the page in the browser.
+
+Changes are listed in the [changelog](CHANGELOG.md). For a new version, update it and `version.py`.
+
 ## Privacy
 
 The server only listens on this computer. Keep it that way: anyone who can reach it can read and change any CSV or Excel file that you can, and use your Claude account. CSV and Excel files, backups, chats, and the search copy (`search/`) are gitignored. Using the data chat sends the file to Claude. It may also send other files it reads from the same folder. Web searches go to an outside service; Claude is told to leave personal details out of them, but that is an instruction, not a guarantee. Its edits are JavaScript that runs in your browser in a sandbox, with no access to your files or the network.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 [*Authorship:* 🧠 5%, 🤖 95%](# "As you can tell by the project name, this is a very vibe-coded project")

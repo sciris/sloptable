@@ -43,6 +43,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from chats import Chat, chats
 from customize import BACKUPS, FOLDER, ROOT, Page, names, replace, stamp
+from version import __license__
 
 SEARCH = os.path.join(ROOT, 'search')  # text copies of the data, for the data chat; not a hidden folder, as it cannot read those
 EXCEL_TYPES = ('.xlsx', '.xlsm')
@@ -660,6 +661,7 @@ def main():
     p.add_argument('-l', '--like', metavar='OTHER', help='use a copy of the interface made for another file, given by path or name, or "default"')
     p.add_argument('-s', '--sheet', help='worksheet to open in an Excel file (default: the one Excel would show)')
     p.add_argument('-p', '--port', type=int, help='default: the first one free from 8000')
+    p.add_argument('-v', '--version', action='version', version=__license__)
     args = p.parse_args()
 
     found = [args.file] if args.file else sorted(
