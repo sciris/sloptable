@@ -10,6 +10,7 @@ import datetime as dt
 import os
 import re
 import shutil
+import threading
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DEFAULT = os.path.join(ROOT, 'default.html')
@@ -71,6 +72,7 @@ class Page:
         self.name = name_for(data_path)
         self.own = os.path.join(FOLDER, self.name + '.html')
         self.request = os.path.join(FOLDER, self.name + '.use')  # see take_request()
+        self.lock = threading.Lock()  # held while the page is being changed
 
     def path(self):
         return self.own if os.path.exists(self.own) else DEFAULT

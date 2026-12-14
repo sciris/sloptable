@@ -204,6 +204,25 @@ def move_range(ref, src, before):
     return '%s%d:%s%d' % (get_column_letter(c1), at[r1 - 1] + 1, get_column_letter(c2), max(end, at[r1 - 1] + 2))
 
 
+def create(rows):
+    """A new workbook holding the rows, as bytes. Numbers and dates become real ones; formulas stay as text."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r, row in enumerate(rows, 1):
+        for c, text in enumerate(row, 1):
+            cell = ws.cell(r, c)
+            cell.value = text if r == 1 else from_text(text)
+            if isinstance(cell.value, dt.datetime):
+                cell.number_format = ('yyyy-mm-dd' if re.match(r'\s*\d{4}-', text) else 'm/d/yyyy') + ('' if cell.value.time() == dt.time(0) else ' h:mm')
+            elif isinstance(cell.value, float) and text.strip().endswith('%'):
+                cell.number_format = '0.##%'
+            elif is_formula(cell):
+                cell.data_type = 's'
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 def write(path, sheet, rows, row_src=None, col_src=None):
     """
     The workbook with the sheet changed to match rows, as bytes.

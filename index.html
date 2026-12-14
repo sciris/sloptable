@@ -14,8 +14,12 @@
   document.documentElement.dataset.theme = localStorage.getItem('theme') ||
     (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   document.documentElement.dataset.dock = localStorage.getItem('dock') || 'right';
+
+  // The address is the path of the open file. Every request to the server says which file it is for.
+  const openPath = decodeURIComponent(location.pathname), openSheet = new URLSearchParams(location.search).get('sheet');
+  const query = '?' + new URLSearchParams(openSheet ? { file: openPath, sheet: openSheet } : { file: openPath });
+  document.write(`<link id="theme" rel="stylesheet" href="/theme.css${query}">`);
 </script>
-<link id="theme" rel="stylesheet" href="/theme.css">
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   /* Tw Cen has a small x-height and Jost a larger one; normalizing makes them match */
@@ -33,7 +37,8 @@
 
   header { background: var(--head-bg); color: var(--head-ink); padding: 7px 14px; display: flex; align-items: center; gap: 14px; }
   header h1 { font-size: 18px; font-weight: 600; line-height: 1; }
-  #file { font-size: 13px; color: var(--head-muted); margin-right: auto; }
+  #file { font-size: 13px; color: var(--head-muted); }
+  #open-button { margin-right: auto; font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
   header button { display: flex; border: none; background: none; color: var(--head-muted); }
   header button:hover { color: var(--head-ink); }
   header svg { width: 18px; height: 18px; fill: currentColor; }
@@ -105,10 +110,26 @@
   .msg .cursor { color: var(--faint); }
   .trace { align-self: flex-start; margin-top: -6px; border: none; background: none; color: var(--muted); font-size: 12px; }
   .trace:hover { color: var(--accent); }
-  #trace { width: min(900px, 92vw); height: 84vh; margin: auto; padding: 0; border: 1px solid var(--rule-2); border-radius: 6px; background: var(--surface); color: var(--ink); }
-  #trace[open] { display: flex; flex-direction: column; }
-  #trace::backdrop { background: rgb(0 0 0 / .35); }
+  dialog { width: min(900px, 92vw); height: 84vh; margin: auto; padding: 0; border: 1px solid var(--rule-2); border-radius: 6px; background: var(--surface); color: var(--ink); }
+  dialog[open] { display: flex; flex-direction: column; }
+  dialog::backdrop { background: rgb(0 0 0 / .35); }
   #trace .steps { flex: 1; overflow-y: auto; padding: 14px 18px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+  .picker { width: min(560px, 92vw); height: 70vh; }
+  #history .list { padding-top: 8px; }
+  #history .list > button { display: flex; gap: 12px; color: var(--ink); }
+  #history .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #history .time { color: var(--muted); font-size: 12.5px; }
+  #history .now .title { font-weight: 600; }
+  .picker form { padding: 10px 14px 4px; }
+  .picker input { width: 100%; padding: 5px 9px; border: 1px solid var(--rule-2); border-radius: 4px; background: var(--paper); font-size: 13px; }
+  .picker .error { padding: 4px 14px; color: var(--warn); font-size: 13px; }
+  .picker .list { flex: 1; overflow-y: auto; padding: 4px 14px 14px; }
+  .picker .list > button:not(.choice), .picker .list > a { display: block; width: 100%; padding: 4px 9px; border: none; border-radius: 4px; background: none; color: var(--ink); text-align: left; }
+  .picker .list > button:not(.choice) { color: var(--muted); }
+  .picker .list > :is(button:not(.choice), a):hover { background: var(--sunk); text-decoration: none; }
+  .picker .list p { padding: 10px 0; }
+  .picker .choice { margin-right: 8px; padding: 5px 12px; border: 1px solid var(--rule-2); border-radius: 4px; background: none; }
+  .picker .choice.main { border-color: var(--btn-bg); background: var(--btn-bg); color: var(--btn-fg); }
   #trace .think { margin: 0 0 14px; white-space: pre-wrap; font-style: italic; color: var(--ink-2); }
   #trace .msg { max-width: 100%; margin-bottom: 14px; padding: 0; }
   #trace .tool { margin-bottom: 4px; font-weight: 600; }
@@ -117,6 +138,7 @@
   .msg.edit { align-self: flex-start; padding: 2px 0 2px 10px; border-left: 2px solid var(--accent); border-radius: 0; color: var(--muted); font-size: 13px; }
   .msg.edit button { border: none; background: none; color: var(--accent); }
   .msg.edit button:hover { text-decoration: underline; }
+  .msg.edit a { margin-left: 4px; }
   .msg.err button { display: block; margin-top: 6px; padding: 1px 10px; border: 1px solid currentColor; border-radius: 3px; background: none; }
 </style>
 </head>
@@ -125,6 +147,7 @@
 <header>
   <h1>Sloptable</h1>
   <span id="file"></span>
+  <button id="open-button" title="Open another file">Open…</button>
   <button onclick="toggleDock()" title="Move the chats to the right or the bottom" aria-label="Move the chats">
     <svg class="i-right" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M3 4h18v16H3zm2 2v12h8V6z"/></svg>
     <svg class="i-bottom" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M3 4h18v16H3zm2 2v7h14V6z"/></svg>
@@ -136,13 +159,14 @@
 </header>
 
 <main>
-  <iframe id="frame" src="/sheet/" title="Spreadsheet"></iframe>
+  <iframe id="frame" title="Spreadsheet"></iframe>
   <div id="splitter" title="Drag to resize"></div>
   <div id="chats"></div>
 </main>
 
 <script>
 const frame = document.getElementById('frame');
+frame.src = '/sheet/' + query;
 const root = document.documentElement;
 
 function esc(s) {
@@ -215,9 +239,97 @@ function stepHtml({ kind, text, input }) {
   return `<div class="tool">${esc(text)} <span>${esc(about)}</span></div>` + (body ? `<pre>${esc(body)}</pre>` : '');
 }
 
+/* ---- opening another file ---- */
+
+const post = (url, body) => fetch(url + query, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  .then(r => r.json()).catch(() => ({ error: 'Could not reach the server. Is sloptable still running?' }));
+
+const opener = document.createElement('dialog');
+opener.id = 'open';
+opener.className = 'picker';
+opener.innerHTML = `<div class="chat-head"><h2>Open a file</h2><button class="act">Close</button></div>
+  <form><input aria-label="Path of a file or folder" spellcheck="false" autocomplete="off"></form><div class="error"></div><div class="list"></div>`;
+document.body.append(opener);
+const openInput = opener.querySelector('input'), openList = opener.querySelector('.list');
+const openError = text => { opener.querySelector('.error').textContent = text || ''; };
+const pathUrl = path => path.split('/').map(encodeURIComponent).join('/');
+
+async function browse(folder) {
+  const d = await fetch('/api/files?' + new URLSearchParams({ folder })).then(r => r.json()).catch(() => ({ error: 'Could not reach the server. Is sloptable still running?' }));
+  openError(d.error);
+  if (d.error) return;
+  const full = name => (d.folder === '/' ? '' : d.folder) + '/' + name;
+  opener.querySelector('form').hidden = false;
+  openInput.value = full('');
+  openList.innerHTML = (d.parent !== d.folder ? `<button data-folder="${esc(d.parent)}">↑ Up</button>` : '') +
+    d.files.map(f => `<a href="${esc(pathUrl(full(f)))}" data-file="${esc(full(f))}">${esc(f)}${full(f) === openPath ? ' (open)' : ''}</a>`).join('') +
+    d.folders.map(f => `<button data-folder="${esc(full(f))}">${esc(f)}/</button>`).join('');
+  openList.scrollTop = 0;
+}
+
+document.getElementById('open-button').onclick = () => { opener.showModal(); browse(openPath.replace(/\/[^/]*$/, '') || '/'); };
+opener.querySelector('form').onsubmit = e => {
+  e.preventDefault();
+  const path = openInput.value.trim();
+  if (/\.(csv|xls[xm]?)$/i.test(path)) openFile(path); else browse(path || '/');
+};
+opener.onclick = e => {
+  const at = e.target;
+  if (at === opener || at.matches('.act')) opener.close();
+  if (at.dataset.folder) browse(at.dataset.folder);
+  if (at.dataset.file && !(e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); openFile(at.dataset.file); }
+};
+
+// Go to another file. If only this one has a customization, ask whether to keep it; keep is the answer.
+async function openFile(path, keep) {
+  const d = await post('/api/open', { path, keep });
+  if (!opener.open && (d.error || d.ask)) { opener.showModal(); openList.innerHTML = ''; }
+  openError(d.error);
+  if (d.error) return;
+  if (d.ask) {
+    opener.querySelector('form').hidden = true;
+    openList.innerHTML = `<p><strong>${esc(d.name)}</strong> has no customization yet. Keep the one you are using now? It gets its own copy, so later changes to one file do not affect the other.</p>
+      <button class="choice main">Keep this customization</button><button class="choice">Use the original page</button>`;
+    openList.querySelectorAll('.choice').forEach((b, i) => { b.onclick = () => openFile(d.path, i === 0); });
+    openList.querySelector('.choice').focus();
+    return;
+  }
+  // The columns shown and their widths are kept in the browser, so bring them too if the new file has the same ones
+  const mine = localStorage.getItem('columns ' + openPath + (openSheet ? ' › ' + openSheet : ''));
+  if (keep && mine && !localStorage.getItem('columns ' + d.id) && (JSON.parse(mine).shown || []).every(k => d.columns.includes(k)))
+    localStorage.setItem('columns ' + d.id, mine);
+  opener.close();
+  location.href = d.url;
+}
+
+/* ---- earlier chats ---- */
+
+const historyWindow = document.createElement('dialog');
+historyWindow.id = 'history';
+historyWindow.className = 'picker';
+historyWindow.innerHTML = '<div class="chat-head"><h2></h2><button class="act">Close</button></div><div class="list"></div>';
+document.body.append(historyWindow);
+
+const getChats = args => fetch('/api/chats' + query + '&' + new URLSearchParams(args)).then(r => r.json()).catch(() => ({}));
+
+async function showHistory(chat) {
+  const { chats = [] } = await getChats({ pane: chat.pane });
+  const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  historyWindow.querySelector('h2').textContent = `Earlier chats: ${chat.title}`;
+  historyWindow.querySelector('.list').innerHTML = chats.map(c =>
+    `<button data-id="${c.id}" class="${c.id === chat.id ? 'now' : ''}" title="${esc(c.title)}"><span class="title">${esc(c.title)}</span><span class="time">${when(c.time)}</span></button>`).join('') ||
+    '<p>There are no chats about this file yet.</p>';
+  historyWindow.onclick = e => {
+    const id = e.target.closest('[data-id]')?.dataset.id;
+    if (id && !chat.busy) chat.reopen(id);
+    if (id || e.target === historyWindow || e.target.matches('.act')) historyWindow.close();
+  };
+  historyWindow.showModal();
+}
+
 class Chat {
   constructor(pane, title, examples) {
-    Object.assign(this, { pane, session: null, busy: false, note: '' });
+    Object.assign(this, { pane, title, id: null, busy: false, note: '' });
     this.model = localStorage.getItem('chosen model ' + pane) || 'opus';
     this.el = document.createElement('section');
     this.el.className = 'chat';
@@ -225,7 +337,8 @@ class Chat {
       <div class="chat-head">
         <h2>${title}</h2>
         ${pane === 'ui' ? '<button class="act undo" title="Undo the last interface change">Undo</button>' : ''}
-        <button class="act clear" title="Start a new conversation">Clear</button>
+        <button class="act past" title="Show earlier chats about this file">History</button>
+        <button class="act clear" title="Start a new chat; this one stays in History">Clear</button>
         <div class="chat-model" role="group" aria-label="Model">
           <button data-model="haiku" title="Fast and cheap">Haiku</button><button data-model="opus" title="Slower, more capable">Opus</button>
         </div>
@@ -238,11 +351,13 @@ class Chat {
     this.examples = examples;
     this.clear();
     this.setModel(this.model);
+    this.reopen();
 
     this.el.querySelector('form').onsubmit = e => { e.preventDefault(); this.send(); };
     this.input.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(); } };
     this.input.oninput = () => this.fit();
-    this.el.querySelector('.clear').onclick = () => { if (!this.busy) this.clear(); };
+    this.el.querySelector('.clear').onclick = () => { if (!this.busy) { this.clear(); this.remember(''); } };
+    this.el.querySelector('.past').onclick = () => { if (!this.busy) showHistory(this); };
     this.el.querySelector('.chat-model').onclick = e => { const m = e.target.dataset.model; if (m) { this.setModel(m); localStorage.setItem('chosen model ' + pane, m); } };
     this.log.onclick = e => {
       if (e.target.dataset.row) { e.preventDefault(); frame.contentWindow.sheet?.goToRow(+e.target.dataset.row); }
@@ -261,9 +376,86 @@ class Chat {
   }
 
   clear() {
-    this.session = null;
+    this.id = null;
     this.note = '';
     this.log.innerHTML = `<div class="chat-eg">Try:${this.examples.map(x => `<button data-eg>${x}</button>`).join('')}</div>`;
+  }
+
+  // Which chat to show when this file is next opened; '' for none
+  remember(id) {
+    localStorage.setItem(`chat ${this.pane} ${query}`, id);
+  }
+
+  // Show an earlier chat and carry on from there: the given one, or the one last shown here, or the latest
+  async reopen(id) {
+    this.busy = true;
+    id ??= localStorage.getItem(`chat ${this.pane} ${query}`) ?? (await getChats({ pane: this.pane })).chats?.[0]?.id;
+    const { events } = id ? await getChats({ pane: this.pane, id }) : {};
+    if (events) {
+      this.clear();
+      this.id = id;
+      this.remember(id);
+      let turn = null, notes = [], finished = true;
+      const end = () => { turn?.end(); turn = null; };
+      for (const ev of events) {
+        if (ev.user !== undefined) {
+          end();
+          if (!ev.auto) this.bubble('user', esc(ev.user));
+          turn = this.turn();
+          notes = [];
+          finished = false;
+        } else if (ev.note !== undefined || ev.error) {
+          end();
+          this.bubble(ev.error ? 'err' : ev.look, esc(ev.error || ev.note));
+          if (ev.note) notes.push(ev.note);
+        } else turn?.add(ev);
+        if (ev.session || ev.error) finished = true;  // these come last
+      }
+      end();
+      if (!finished) this.bubble('err', 'The page was closed before this answer finished.');
+      if (notes.length) this.note = `After your last reply, the app reported: ${notes.join(' ')}`;
+    }
+    this.busy = false;
+  }
+
+  // Say what the app did, and add it to the record of the chat. more is HTML that is only shown now.
+  report(look, text, more = '') {
+    if (this.id) post('/api/note', { pane: this.pane, id: this.id, look, text });
+    return this.bubble(look, esc(text) + more);
+  }
+
+  // Start showing a reply: add() takes each event from the server, and end() returns the answer
+  turn() {
+    const out = this.bubble('bot', '<span class="cursor">thinking…</span>');
+    let answer = '', status = '';
+    const steps = [], trace = document.createElement('button');
+    trace.className = 'trace';
+    trace.textContent = 'Show thinking';
+    trace.onclick = () => showTrace(steps);
+    const step = (kind, text, input) => {
+      if (steps.at(-1)?.kind === kind && (kind === 'think' || kind === 'text')) steps.at(-1).text += text; else steps.push({ kind, text, input });
+      if (kind !== 'text' && text.trim() && !trace.isConnected) { out.after(trace); this.log.scrollTop = this.log.scrollHeight; }
+      if (traceWindow.open && openTrace === steps) showTrace(steps);
+    };
+    const draw = () => {
+      const atEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 40;
+      out.innerHTML = fmtMsg(answer) + `<span class="cursor">${status || '▋'}</span>`;
+      if (atEnd) this.log.scrollTop = this.log.scrollHeight;
+    };
+    return {
+      add: ev => {
+        if (ev.think) step('think', ev.think);
+        if (ev.tool) step('tool', ev.tool, ev.input);
+        if (ev.result !== undefined) step('result', ev.result);
+        if (ev.text) step('text', ev.text);
+        if (ev.status) { status = ev.status; draw(); }
+        if (ev.text) { if (ev.text.trim()) status = ''; answer += ev.text; draw(); }
+      },
+      end: () => {
+        if (answer.trim()) out.innerHTML = fmtMsg(answer); else out.remove();
+        return answer.trim();
+      },
+    };
   }
 
   bubble(cls, html) {
@@ -291,25 +483,11 @@ class Chat {
       this.fit();
       this.bubble('user', esc(text));
     }
-    const out = this.bubble('bot', '<span class="cursor">thinking…</span>');
-    let answer = '', error = '', status = '', edit = '';
-    const steps = [], trace = document.createElement('button');
-    trace.className = 'trace';
-    trace.textContent = 'Show thinking';
-    trace.onclick = () => showTrace(steps);
-    const step = (kind, text, input) => {
-      if (steps.at(-1)?.kind === kind && (kind === 'think' || kind === 'text')) steps.at(-1).text += text; else steps.push({ kind, text, input });
-      if (kind !== 'text' && text.trim() && !trace.isConnected) { out.after(trace); this.log.scrollTop = this.log.scrollHeight; }
-      if (traceWindow.open && openTrace === steps) showTrace(steps);
-    };
-    const draw = () => {
-      const atEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 40;
-      out.innerHTML = fmtMsg(answer) + `<span class="cursor">${status || '▋'}</span>`;
-      if (atEnd) this.log.scrollTop = this.log.scrollHeight;
-    };
+    const turn = this.turn();
+    let error = '', edit = '';
     try {
-      const r = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ pane: this.pane, model: this.model, message: text, session: this.session, context,
+      const r = await fetch('/api/chat' + query, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pane: this.pane, model: this.model, message: text, auto: retrying, chat: this.id, context,
           rows: sheet?.unsavedRows() ?? null }) })
         .catch(() => { throw new Error('Could not reach the server. Is sloptable still running?'); });
       if (!r.ok) throw new Error((await r.json()).error);
@@ -321,20 +499,14 @@ class Chat {
         const lines = (buf + value).split('\n');
         buf = lines.pop();
         for (const ev of lines.map(x => JSON.parse(x))) {
-          if (ev.session) this.session = ev.session;
+          if (ev.chat) { this.id = ev.chat; this.remember(ev.chat); }
           if (ev.error) error = ev.error;
           if (ev.edit) edit = ev.edit;
-          if (ev.think) step('think', ev.think);
-          if (ev.tool) step('tool', ev.tool, ev.input);
-          if (ev.result !== undefined) step('result', ev.result);
-          if (ev.text) step('text', ev.text);
-          if (ev.status) { status = ev.status; draw(); }
-          if (ev.text) { if (ev.text.trim()) status = ''; answer += ev.text; draw(); }
+          turn.add(ev);
         }
       }
-      if (!answer.trim() && !error && !edit) error = 'Claude returned an empty answer.';
     } catch (e) { error = e.message; }
-    if (answer.trim()) out.innerHTML = fmtMsg(answer); else out.remove();
+    if (!turn.end() && !error && !edit) error = 'Claude returned an empty answer.';
     if (error) this.bubble('err', esc(error));
     const failed = edit && !error ? await this.applyEdit(edit, structure) : '';
     this.busy = button.disabled = false;
@@ -346,38 +518,84 @@ class Chat {
   async applyEdit(code, structure) {
     const sheet = frame.contentWindow.sheet;
     if (!sheet?.applyEdit) { this.bubble('err', 'This page cannot make edits from the chat, because it has lost sheet.applyEdit.'); return ''; }
-    const result = await runEdit(code, sheet.rows());
-    if (result.error) { this.bubble('err', 'The edit failed, and nothing was changed: ' + esc(result.error)); return result.error; }
+    const tables = {};  // the other files it reads, which must be fetched before it runs
+    for (const [, , name] of code.matchAll(/readTable\(\s*(['"`])(.+?)\1\s*\)/g))
+      tables[name] ??= await fetch('/api/table' + query + '&' + new URLSearchParams({ name })).then(r => r.json()).catch(() => ({ error: 'it could not be read' }));
+    const result = await runEdit(code, sheet.rows(), sheet.shownRows?.(), tables);
+    if (result.error) { this.report('err', 'The edit failed, and nothing was changed: ' + result.error); return result.error; }
     const done = sheet.applyEdit(result.rows, result.from, structure);
     if (done.error) {
-      this.bubble('err', esc(done.error));
+      this.report('err', done.error);
       this.note = `Your last edit was refused: ${done.error}`;
-    } else if (!done.summary) {
-      this.bubble('edit', 'The edit made no difference to the table.');
-      this.note = 'Your last edit made no difference to the table.';
+      return '';
+    }
+    if (!done.summary) {
+      if (!result.saves.length) {
+        this.report('edit', 'The edit made no difference to the table.');
+        this.note = 'Your last edit made no difference to the table.';
+      }
     } else {
       const text = done.summary[0].toUpperCase() + done.summary.slice(1);
-      const el = this.bubble('edit', `${esc(text)}. Ctrl+S to save. <button>Undo</button>`);
+      const el = this.report('edit', text + '.', ' Ctrl+S to save. <button>Undo</button>');
       this.note = `Your last edit was made: ${done.summary}.`;
       el.querySelector('button').onclick = () => {
         if (!frame.contentWindow.sheet?.undoEdit(done.state)) { el.textContent = text + '. The table has changed since; use Ctrl+Z in it to step back.'; return; }
-        el.textContent = text + ', then undone.';
+        el.remove();
+        this.report('edit', text + ', then undone.');
         this.note = 'The user undid your last edit.';
       };
     }
+    for (const file of result.saves) await this.saveFile(file);
     return '';
+  }
+
+  // Save a table or text Claude made as a new file. The server asks first if that would replace a file or leave this folder.
+  async saveFile({ name, rows, text }, sure = false) {
+    const d = await post('/api/export', { name, rows, text, sure });
+    const note = text => { this.note = `${this.note} ${text}`.trim(); };
+    if (d.error) {
+      this.report('err', `${name} was not saved: ${d.error}`);
+      note(`${name} was not saved: ${d.error}`);
+    } else if (d.ask) {
+      const el = this.bubble('edit', `${esc(d.ask)} <button>${d.ask.endsWith('Replace it?') ? 'Replace' : 'Save'}</button>`);
+      note(`The app asked the user: ${d.ask}`);
+      el.querySelector('button').onclick = () => { el.remove(); this.saveFile({ name, rows, text }, true); };
+    } else if (!rows) {
+      this.report('edit', `Saved ${d.path}`);
+      note(`Saved ${d.path}.`);
+    } else {
+      const n = (count, what) => `${count.toLocaleString()} ${what}${count === 1 ? '' : 's'}`;
+      const el = this.report('edit', `Saved ${n(rows.length - 1, 'row')} and ${n(rows[0].length, 'column')} to ${d.name}.`, ` <a href="${esc(d.url)}">Open</a>`);
+      note(`Saved ${d.path}.`);
+      el.querySelector('a').onclick = e => { if (!(e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); openFile(d.path); } };
+    }
   }
 }
 
-// Run an edit's code on a copy of the table. It runs in a worker inside a sandboxed frame, which
+// Run an edit's code on a copy of the table. shown is the part of it that is visible,
+// and tables holds the other files it asks for. Returns the new
+// rows, where each came from, and any files to save. It runs in a worker inside a sandboxed frame, which
 // has no access to this page, the server, or the network, because the data could have misled Claude.
-function runEdit(code, rows) {
+function runEdit(code, rows, shown = rows, tables = {}) {
   const worker = `onmessage = e => {
     try {
       const rows = e.data.rows, count = rows.length, old = rows.map(r => r.slice());
       rows.forEach((r, i) => Object.defineProperty(r, 'from', { value: i }));  // remembers where each row was
-      const out = new Function('rows', '"use strict";\\n' + e.data.code)(rows) ?? rows;
-      if (!Array.isArray(out) || !out.length || !out.every(Array.isArray)) throw new Error('The result must be an array of rows, starting with the header.');
+      const isTable = t => Array.isArray(t) && t.length && t.every(Array.isArray);
+      const asText = t => t.map(r => Array.from(r, v => v == null ? '' : String(v)));
+      const saves = [];
+      const saveAs = (name, table) => {
+        if (typeof name !== 'string' || !(typeof table === 'string' || isTable(table))) throw new Error('saveAs needs a file name, and either text or an array of rows, starting with the header.');
+        if (saves.length === 20) throw new Error('One edit can save at most 20 files.');
+        saves.push(typeof table === 'string' ? { name, text: table } : { name, rows: asText(table) });
+      };
+      const readTable = name => {
+        const t = e.data.tables[name];
+        if (!t?.rows) throw new Error('readTable(' + name + ') failed: ' + (t?.error || 'the name must be a plain quoted string.'));
+        return t.rows.map(r => r.slice());
+      };
+      const out = new Function('rows', 'shown', 'saveAs', 'readTable', '"use strict";\\n' + e.data.code)(rows, e.data.shown, saveAs, readTable) ?? rows;
+      if (!isTable(out)) throw new Error('The result must be an array of rows, starting with the header.');
       const used = new Set();
       const take = i => i === undefined || used.has(i) ? null : (used.add(i), i);
       let from = out.map(r => take(r.from));
@@ -396,7 +614,7 @@ function runEdit(code, rows) {
           return null;
         });
       }
-      postMessage({ from, rows: out.map(r => Array.from(r, v => v == null ? '' : String(v))) });
+      postMessage({ from, rows: asText(out), saves });
     } catch (err) { postMessage({ error: String(err) }); }
   };`;
   const page = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:">
@@ -415,7 +633,7 @@ function runEdit(code, rows) {
     const listen = e => { if (e.source === box.contentWindow) finish(e.data); };
     const timer = setTimeout(() => finish({ error: 'The code ran for more than 20 seconds.' }), 20000);
     addEventListener('message', listen);
-    box.onload = () => box.contentWindow.postMessage({ worker, code, rows: rows.map(r => Array.from(r)) }, '*');
+    box.onload = () => box.contentWindow.postMessage({ worker, code, shown, tables, rows: rows.map(r => Array.from(r)) }, '*');
     document.body.append(box);
   });
 }
@@ -428,8 +646,8 @@ const uiChat = new Chat('ui', 'Change the interface',
 const undoButton = uiChat.el.querySelector('.undo');
 undoButton.onclick = async () => {
   if (uiChat.busy) return;
-  await fetch('/api/undo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-  uiChat.bubble('bot', 'Undid the last interface change.');
+  await post('/api/undo', {});
+  uiChat.report('edit', 'Undid the last interface change.');
   check();
 };
 
@@ -439,8 +657,8 @@ undoButton.onclick = async () => {
 // Claude is partway through a change, or the user is typing in a cell.
 let shownUi = null;
 async function check() {
-  const v = await fetch('/api/version').then(r => r.json()).catch(() => null);
-  if (!v) return;
+  const v = await fetch('/api/version' + query).then(r => r.json()).catch(() => null);
+  if (!v?.ui) return;
   undoButton.disabled = !v.undo;
   if (shownUi === null) shownUi = v.ui;
   if (v.ui === shownUi || uiChat.busy) return;
@@ -448,7 +666,7 @@ async function check() {
   const sheet = frame.contentWindow.sheet;
   if (sheet) { if (!sheet.reload()) return; } else frame.contentWindow.location.reload();
   shownUi = v.ui;
-  document.getElementById('theme').href = '/theme.css?' + v.ui;  // the chats share its colors and fonts
+  document.getElementById('theme').href = '/theme.css' + query + '&' + v.ui;  // the chats share its colors and fonts
 }
 setInterval(check, 1500);
 check();
@@ -467,10 +685,10 @@ addEventListener('message', e => {
   el.querySelector('button').onclick = () => uiChat.send(msg + '. Please fix it.');
 });
 
-fetch('/api/data').then(r => r.json()).then(d => {
-  document.getElementById('file').textContent = d.name;
-  document.title = d.name + ' · Sloptable';
-});
+const openName = openPath.split('/').pop() + (openSheet ? ' › ' + openSheet : '');
+document.getElementById('file').textContent = openName;
+document.getElementById('file').title = openPath;
+document.title = openName + ' · Sloptable';
 
 /* ---- Markdown ---- */
 

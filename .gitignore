@@ -4,8 +4,11 @@ __pycache__/
 *.xlsx
 *.xlsm
 sloptable.json
+# Record of the chats, made by chats.py
+.chats/
 # Searchable copy of the data, made by serve.py
 .search/
+search/
 # Snapshots of the data and interface, made by serve.py
 .backups/
 .playwright-mcp/

@@ -21,6 +21,7 @@
 
   Must stay: the error-reporting script in <head>, <style id="theme"> and the names of its
   variables (the chats use them, and they handle dark mode), window.sheet at the end (the shell uses it), and the load/save functions.
+  Requests to the server end in location.search, which says which file is open.
 
   Keep view settings (filters, widths and so on) in saveView() or localStorage, because the page
   reloads after every interface change.
@@ -371,7 +372,7 @@ let state = 0, savedState = 0, lastState = 0;  // numbers for the current conten
 let saving = false;
 
 async function load() {
-  const d = await (await fetch('/api/data')).json();
+  const d = await (await fetch('/api/data' + location.search)).json();
   const draft = JSON.parse(sessionStorage.getItem('draft ' + d.id) || 'null');
   rows = draft ? draft.rows : d.rows.length ? d.rows : [['']];
   nextId = 0;
@@ -415,7 +416,7 @@ async function save() {
   const sending = state, rowIds = rows.map(r => r.id), sentCols = colIds.slice();
   const from = (ids, old) => { const at = new Map(old.map((id, i) => [id, i])); return ids.map(id => at.get(id) ?? null); };
   try {
-    const r = await fetch('/api/data', { method: 'POST', headers: { 'content-type': 'application/json' },
+    const r = await fetch('/api/data' + location.search, { method: 'POST', headers: { 'content-type': 'application/json' },
                                          body: JSON.stringify({ version, rows,
                                            rowsFrom: from(rowIds, file.rowIds), colsFrom: from(sentCols, file.colIds) }) });
     if (r.status === 409) { showConflict(); return; }
@@ -458,7 +459,7 @@ function discard() {
 }
 
 async function overwrite() {
-  version = (await (await fetch('/api/version')).json()).data;
+  version = (await (await fetch('/api/version' + location.search)).json()).data;
   save();
 }
 
@@ -479,8 +480,8 @@ const busy = () => saving || !!editing || !!onPopClose;
 setInterval(async () => {
   const before = version;
   if (!version || isDirty() || busy()) return;
-  const v = await fetch('/api/version').then(r => r.json()).catch(() => null);
-  if (v && v.data !== version && version === before && !isDirty() && !busy()) load();
+  const v = await fetch('/api/version' + location.search).then(r => r.json()).catch(() => null);
+  if (v?.data && v.data !== version && version === before && !isDirty() && !busy()) load();
 }, 2000);
 
 let reloading = false;  // the shell is refreshing the page, so there is no need to warn
@@ -656,9 +657,13 @@ function chatContext() {
     const all = b.top === 0 && b.bottom === view.length - 1 && view.length > 1;
     out.push(all ? `Selected: the whole of column(s) ${names}.` : `Selected: column(s) ${names}; row(s) ${numbers(view.slice(b.top, b.bottom + 1))}.`);
   }
+  if (cols.length < keys.length) out.push(`Only ${cols.length} of the ${keys.length} columns are shown: ${cols.map(c => keys[c]).join(', ')}.`);
   if (view.length < rows.length - 1) out.push(`The search or filters show only ${view.length} rows: ${numbers(view)}.`);
   return out.join(' ');
 }
+
+// The table as shown: only the visible rows and columns, in order
+const shownRows = () => [rows[0], ...view.map(id => byId.get(id))].map(r => cols.map(c => r[c]));
 
 // Replace the table with the result of Claude's edit, as one undoable step. from gives the old
 // position of each row, or null for a new one. Returns a summary, or an error.
@@ -1276,7 +1281,7 @@ addEventListener('paste', e => {
 
 function exportCsv() {
   const quote = v => /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-  const csv = [rows[0], ...view.map(id => byId.get(id))].map(r => cols.map(c => quote(r[c])).join(',')).join('\n') + '\n';
+  const csv = shownRows().map(r => r.map(quote).join(',')).join('\n') + '\n';
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
   a.download = fileName.replace(/\.(csv|xls[xm])\b/i, '') + ' (view).csv';
@@ -1301,7 +1306,7 @@ window.sheet = {
   },
   save,
   unsavedRows: () => isDirty() ? rows : null,
-  chatContext, structure, applyEdit,
+  chatContext, structure, applyEdit, shownRows,
   rows: () => rows,
   undoEdit: s => { if (s === state) undo(); return s !== state; },  // false if there are later changes
   reload: () => {
